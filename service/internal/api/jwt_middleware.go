@@ -6,6 +6,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -42,7 +43,15 @@ const (
 	OpRegister  = "register"
 	OpOperator  = "operator"
 	OpScheduler = "scheduler"
+	// OpWorker is the one-shot dump worker's completion callback
+	// credential, minted per run by MintWorkerJWT.
+	OpWorker = "worker"
 )
+
+// SCAuthorizationHeader carries the app JWT when Authorization is taken
+// by a platform credential (Cloud Scheduler puts a Google OIDC token
+// there). When present it is the only credential considered.
+const SCAuthorizationHeader = "X-SC-Authorization"
 
 // SessionCookieName is the HttpOnly cookie the SPA's login flow sets +
 // subsequent /api/v1/* calls read. Scoped to sc-component-backup —
@@ -69,8 +78,8 @@ const SessionCookieName = "sc_backup_session"
 func JWTMiddleware(signingKey []byte) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			raw := tokenFromRequest(r)
-			if raw == "" {
+			raw, ok := tokenFromRequest(r)
+			if !ok || raw == "" {
 				http.Error(w, "missing or malformed credentials", http.StatusUnauthorized)
 				return
 			}
@@ -93,19 +102,43 @@ func JWTMiddleware(signingKey []byte) func(http.Handler) http.Handler {
 	}
 }
 
-// tokenFromRequest reads an HS256 JWT from either the Authorization
-// header or the sc_backup_session cookie. Bearer wins when both are present
-// so a caller with both can still override via header (useful for curl
-// testing against an SPA-authed browser). Exported to internal callers
-// only — the session handler uses it to answer "authenticated?".
-func tokenFromRequest(r *http.Request) string {
+// tokenFromRequest reads the HS256 app JWT. Order: X-SC-Authorization,
+// then Authorization, then the sc_backup_session cookie. A present
+// X-SC-Authorization is exclusive: ok=false when it is malformed, and the
+// other transports are never consulted, so a Google OIDC token in
+// Authorization can never stand in for a bad app token.
+func tokenFromRequest(r *http.Request) (string, bool) {
+	if vals := r.Header.Values(SCAuthorizationHeader); len(vals) > 0 {
+		if len(vals) != 1 || !strings.HasPrefix(vals[0], "Bearer ") {
+			return "", false
+		}
+		tok := strings.TrimSpace(strings.TrimPrefix(vals[0], "Bearer "))
+		return tok, tok != ""
+	}
 	if authz := r.Header.Get("Authorization"); strings.HasPrefix(authz, "Bearer ") {
-		return strings.TrimPrefix(authz, "Bearer ")
+		return strings.TrimPrefix(authz, "Bearer "), true
 	}
 	if c, err := r.Cookie(SessionCookieName); err == nil && c.Value != "" {
-		return c.Value
+		return c.Value, true
 	}
-	return ""
+	return "", true
+}
+
+// RequireOp admits a request only when the verified token's op is one of
+// ops. Must run after JWTMiddleware. Validity is not authorization: every
+// consumer stack holds a register token (BACKUP_TOKEN) and every worker a
+// worker token, and neither may reach operator or internal routes.
+func RequireOp(ops ...string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			claims := ClaimsFromContext(r.Context())
+			if claims == nil || !slices.Contains(ops, claims.Op) {
+				http.Error(w, `{"error":"token op must be one of: `+strings.Join(ops, ", ")+`"}`, http.StatusForbidden)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
 }
 
 // ClaimsFromContext pulls the verified claims out of the request context.

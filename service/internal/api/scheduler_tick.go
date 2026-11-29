@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -114,6 +115,12 @@ type SchedulerTickConfig struct {
 	//
 	// See `forge/docs/roadmap/items/go-embedb-snapshot-ticker-starves-on-lambda.md`.
 	ReplicationTick func(context.Context) error
+
+	// Sch runs dumps in-process when DispatchModeFromEnv says so (Cloud
+	// Run). Required there; unused on the Fargate path.
+	Sch *scheduler.Scheduler
+	// Getenv is injected for tests; defaults to os.Getenv.
+	Getenv func(string) string
 }
 
 // NewSchedulerTickHandler returns the chi handler. Reads config knobs
@@ -123,6 +130,9 @@ func NewSchedulerTickHandler(cfg SchedulerTickConfig) http.Handler {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
+	if cfg.Getenv == nil {
+		cfg.Getenv = os.Getenv
+	}
 	// A test that injects Ecs gets it used by the shared dispatch path.
 	if cfg.EcsFactory == nil && cfg.Ecs != nil {
 		injected := cfg.Ecs
@@ -130,6 +140,7 @@ func NewSchedulerTickHandler(cfg SchedulerTickConfig) http.Handler {
 			return injected, nil
 		}
 	}
+	inProcessRunning := &sync.Mutex{}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 
@@ -184,6 +195,13 @@ func NewSchedulerTickHandler(cfg SchedulerTickConfig) http.Handler {
 		// AGENT_TOKEN, so the worker could never report completion.
 		// Both were invisible because only the scheduled path went
 		// through it and the scheduled path had never run.
+		// Same decision as Run Now: Cloud Run and long-lived hosts without
+		// ECS dump in-process.
+		if DispatchModeFromEnv(cfg.Getenv) == DispatchInProcess {
+			inProcessTick(w, r, cfg, inProcessRunning)
+			return
+		}
+
 		fcfg, err := ReadFargateDispatchConfigFromEnv()
 		if err != nil {
 			tickError(w, "fargate dispatch config", err)

@@ -359,7 +359,7 @@ func mergedResponse(rec tenant.Record, hasTenant bool, cfg project.Config, hasPr
 					databases = append(databases, db)
 				}
 			}
-			if res.Connection["uri"] != "" {
+			if connectionConfigured(res.Connection) {
 				resp.URISet = true
 			}
 		}

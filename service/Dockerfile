@@ -20,7 +20,7 @@
 # `docker load` of the resulting image.
 
 ARG GOLANG_VERSION=1.27-alpine
-ARG NODE_VERSION=20-alpine
+ARG NODE_VERSION=22-alpine
 # Plain amazonlinux:2023 (NOT lambda/provided:al2023) so the container's
 # own ENTRYPOINT runs directly without lambda-entrypoint.sh demanding a
 # handler-arg on container start. go-aws-lambda-sdk detects Lambda from
@@ -122,7 +122,7 @@ COPY build/ca/ /etc/pki/ca-trust/source/anchors/
 # is shipped as a standalone binary — no gpg verification step here;
 # prod should wire checksum verification once the bundle flips to a
 # vendored artefact under build/tools/.
-ARG MONGO_TOOLS_VERSION=100.10.0
+ARG MONGO_TOOLS_VERSION=100.20.1
 RUN dnf install -y tar gzip postgresql15 mariadb105 \
     && dnf clean all && rm -rf /var/cache/dnf \
     && curl -fsSL -o /tmp/mdbt.tgz \

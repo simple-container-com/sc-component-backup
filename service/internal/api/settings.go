@@ -47,7 +47,7 @@ type appSettingsJSON struct {
 // the max_parallel knob.
 func (c *SettingsConfig) Settings(w http.ResponseWriter, r *http.Request) {
 	resp := appSettingsJSON{
-		Storage:     appSettingsStorageJSON{Kind: "s3", Location: c.StorageLocation},
+		Storage:     appSettingsStorageJSON{Kind: StorageKind(c.StorageLocation), Location: c.StorageLocation},
 		Notify:      appSettingsNotifyJSON{Telegram: nil, WebhookSet: false},
 		MaxParallel: c.MaxParallel,
 	}

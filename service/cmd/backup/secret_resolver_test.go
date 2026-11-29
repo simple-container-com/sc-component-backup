@@ -25,6 +25,11 @@ func TestResolveAWSSecretARN_NonARNPassesThrough(t *testing.T) {
 		{"empty", ""},
 		{"arn-like-but-wrong-prefix", "arn:aws:iam::123:role/Foo"},
 		{"arn-prefix-with-missing-colon", "arn:aws:secretsmanager"},
+		// Cloud Run resolves secretKeyRef itself and hands the container
+		// plaintext; a value shaped like a Secret Manager resource name
+		// is still a value, never a lookup.
+		{"cloud-run-plaintext", "6f1d2c-signing-key-from-secret-manager"},
+		{"gcp-secret-manager-path", "projects/p/secrets/s/versions/1"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

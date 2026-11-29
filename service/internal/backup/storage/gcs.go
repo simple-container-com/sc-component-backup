@@ -92,9 +92,12 @@ func NewGCSStore(ctx context.Context, cfg GCSConfig) (*GCSStore, error) {
 		return nil, fmt.Errorf("storage.NewGCSStore: new client: %w", err)
 	}
 	bucket := client.Bucket(cfg.Bucket)
-	if _, err := bucket.Attrs(ctx); err != nil {
+	// Probe with a one-object list: the object roles the runtime SA holds
+	// (objectAdmin/objectViewer) carry storage.objects.list but not
+	// storage.buckets.get, so bucket.Attrs would 403 a working config.
+	if _, err := bucket.Objects(ctx, &gcs.Query{}).Next(); err != nil && !errors.Is(err, iterator.Done) {
 		_ = client.Close()
-		return nil, fmt.Errorf("storage.NewGCSStore: bucket %q attrs: %w", cfg.Bucket, err)
+		return nil, fmt.Errorf("storage.NewGCSStore: bucket %q list probe: %w", cfg.Bucket, err)
 	}
 	s := &GCSStore{cfg: cfg, client: client, bucket: bucket}
 

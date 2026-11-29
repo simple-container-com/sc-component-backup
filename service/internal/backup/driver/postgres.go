@@ -82,6 +82,17 @@ func (p *PostgresDriver) Dump(ctx context.Context, conn ConnectionSpec, out io.W
 	if err := requireCmd("pg_dump"); err != nil {
 		return err
 	}
+	preflight := conn.CloudSQLInstance != ""
+	conn, closeTunnel, err := withCloudSQL(ctx, conn)
+	if err != nil {
+		return err
+	}
+	defer closeTunnel()
+	if preflight {
+		if err := p.checkDumpPrivileges(ctx, conn); err != nil {
+			return err
+		}
+	}
 	dir, cleanup, err := privateDir()
 	if err != nil {
 		return err
@@ -119,6 +130,17 @@ func (p *PostgresDriver) Dump(ctx context.Context, conn ConnectionSpec, out io.W
 func (p *PostgresDriver) Restore(ctx context.Context, conn ConnectionSpec, in io.Reader) error {
 	if err := requireCmd("pg_restore"); err != nil {
 		return err
+	}
+	preflight := conn.CloudSQLInstance != ""
+	conn, closeTunnel, err := withCloudSQL(ctx, conn)
+	if err != nil {
+		return err
+	}
+	defer closeTunnel()
+	if preflight {
+		if err := p.checkRestorePrivileges(ctx, conn); err != nil {
+			return err
+		}
 	}
 	dir, cleanup, err := privateDir()
 	if err != nil {
@@ -248,6 +270,14 @@ func (p *PostgresDriver) Test(ctx context.Context, conn ConnectionSpec) (TestRes
 	res := TestResult{
 		ClientVersion: toolVersion(ctx, "pg_dump", "--version"),
 	}
+	// One Cloud SQL tunnel for both probes. Behind it libpq talks to
+	// loopback while the connector does mutual TLS, so no sslmode advice.
+	conn, closeTunnel, terr := withCloudSQL(ctx, conn)
+	if terr != nil {
+		res.Error = redact(terr.Error(), secretsFromConn(conn))
+		return res, nil
+	}
+	defer closeTunnel()
 	// server_version is a GUC; `show server_version` returns one line
 	// like "16.1 (Debian 16.1-1.pgdg120+1)". We just want the major.
 	rows, err := p.psql(ctx, conn, "show server_version", "", 15*time.Second)
@@ -309,6 +339,11 @@ func (p *PostgresDriver) psqlFS(ctx context.Context, conn ConnectionSpec, sql, d
 	if err := requireCmd("psql"); err != nil {
 		return nil, err
 	}
+	conn, closeTunnel, err := withCloudSQL(ctx, conn)
+	if err != nil {
+		return nil, err
+	}
+	defer closeTunnel()
 	dir, cleanup, err := privateDir()
 	if err != nil {
 		return nil, err
@@ -399,6 +434,9 @@ func (p *PostgresDriver) conninfo(conn ConnectionSpec, db string) (string, error
 				query[k] = v
 			}
 		}
+	}
+	if conn.SSLMode != "" {
+		query["sslmode"] = conn.SSLMode
 	}
 	if host == "" {
 		return "", fmt.Errorf("postgres driver: host is empty; set ConnectionSpec.Host or supply a URI")

@@ -43,7 +43,21 @@ type discoveredDB struct {
 	// right mongodb cluster (sc-plugin-mongodb's peer handlers look up
 	// Atlas creds by cluster name).
 	cluster string
+
+	// Postgres only: the consumer's own role (POSTGRES_USERNAME /
+	// POSTGRES_PASSWORD from sc-plugin-gcp). It owns the application's
+	// objects, which is what pg_restore --clean needs.
+	password string
+	// instance is POSTGRES_INSTANCE_CONNECTION_NAME when sc-plugin-gcp
+	// publishes it (project:region:instance).
+	instance string
 }
+
+// gcpCloudSQLPostgresType is the resource type sc-plugin-gcp stamps on
+// the POSTGRES_* env it emits for a `uses: [<gcp-cloudsql-postgres>]`
+// consumer. Discovery keys on it so an AWS consumer's env (or anything
+// else that happens to set POSTGRES_*) is never picked up.
+const gcpCloudSQLPostgresType = "gcp-cloudsql-postgres"
 
 // discoverDatabasesFromCollector walks the consumer's accumulated env
 // vars (both plain + secret) and returns one `discoveredDB` per
@@ -71,13 +85,16 @@ func discoverDatabasesFromCollector(collector pApi.ComputeContextCollector) []di
 	// sc-plugin-mongodb/plugin/internal/compute_proc.go).
 	byName := make(map[string]string, 16)
 	byResource := make(map[string]string, 16)
+	byType := make(map[string]string, 16)
 	for _, e := range collector.EnvVariables() {
 		byName[e.Name] = e.Value
 		byResource[e.Name] = e.ResourceName
+		byType[e.Name] = e.ResourceType
 	}
 	for _, e := range collector.SecretEnvVariables() {
 		byName[e.Name] = e.Value
 		byResource[e.Name] = e.ResourceName
+		byType[e.Name] = e.ResourceType
 	}
 
 	var out []discoveredDB
@@ -90,8 +107,28 @@ func discoverDatabasesFromCollector(collector pApi.ComputeContextCollector) []di
 			cluster:  byResource["MONGO_URI"],
 		})
 	}
-	// Follow-ups when the fleet has them:
-	//   if uri := byName["POSTGRES_URI"]; uri != "" { ... }
-	//   if uri := byName["MYSQL_URI"]; uri != "" { ... }
+	// sc-plugin-gcp's gcp-cloudsql-postgres (postgres_compute_proc.go,
+	// appendUsesPostgresResourceContext): POSTGRES_USERNAME,
+	// POSTGRES_DATABASE, POSTGRES_HOST=localhost, POSTGRES_PORT=5432 and
+	// secret POSTGRES_PASSWORD. The host is the consumer pod's proxy
+	// sidecar, useless to the backup service, so the instance is
+	// resolved separately (cloudSqlInstances).
+	// All parts must come from one resource: the collector keeps the first
+	// value per name, so another plugin's POSTGRES_DATABASE could otherwise
+	// be paired with this one's credentials.
+	pgRes := byResource["POSTGRES_USERNAME"]
+	pgConsistent := byResource["POSTGRES_PASSWORD"] == pgRes && byResource["POSTGRES_DATABASE"] == pgRes &&
+		(byName["POSTGRES_INSTANCE_CONNECTION_NAME"] == "" || byResource["POSTGRES_INSTANCE_CONNECTION_NAME"] == pgRes)
+	if byType["POSTGRES_USERNAME"] == gcpCloudSQLPostgresType && byName["POSTGRES_USERNAME"] != "" && pgConsistent {
+		out = append(out, discoveredDB{
+			driver:   "postgres",
+			database: byName["POSTGRES_DATABASE"],
+			user:     byName["POSTGRES_USERNAME"],
+			password: byName["POSTGRES_PASSWORD"],
+			cluster:  byResource["POSTGRES_USERNAME"],
+			instance: byName["POSTGRES_INSTANCE_CONNECTION_NAME"],
+		})
+	}
+	// MySQL: follow-up when a database plugin emits it.
 	return out
 }

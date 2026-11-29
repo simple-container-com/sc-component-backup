@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 
@@ -26,6 +27,9 @@ type ArchivesConfig struct {
 	Tenants  tenant.Store
 	Runs     scheduler.RunStore
 	Projects project.Store
+	// StorageLocation (s3://, gs://, file path) picks the download tool
+	// in the restore hint.
+	StorageLocation string
 }
 
 // archiveJSON mirrors internal/ui/src/api/types.ts Archive.
@@ -171,7 +175,7 @@ func (c *ArchivesConfig) Archives(w http.ResponseWriter, r *http.Request) {
 			Archives:   archives,
 		}}
 	}
-	resp.Restore = restoreHint(engine, database)
+	resp.Restore = restoreHintFor(StorageKind(c.StorageLocation), engine, database)
 
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(resp); err != nil {
@@ -187,6 +191,18 @@ func (c *ArchivesConfig) Archives(w http.ResponseWriter, r *http.Request) {
 // command is a STARTING POINT — operators adapt it (target host,
 // credentials, drop vs. merge) before running.
 func restoreHint(engine, database string) restoreHintJSON {
+	return restoreHintFor("s3", engine, database)
+}
+
+func restoreHintFor(kind, engine, database string) restoreHintJSON {
+	h := restoreHintS3(engine, database)
+	if kind == "gcs" {
+		h.Command = strings.Replace(h.Command, "aws s3 cp s3://<bucket>/{key} -", "gcloud storage cat gs://<bucket>/{key}", 1)
+	}
+	return h
+}
+
+func restoreHintS3(engine, database string) restoreHintJSON {
 	// Database name is operator-provided and may contain shell
 	// metacharacters. The hint is copy-paste, not auto-executed, so
 	// a quoted placeholder plus a visible warning is honest enough.

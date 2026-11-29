@@ -494,6 +494,10 @@ func specFromConnection(conn map[string]string) driver.ConnectionSpec {
 		Password: conn["password"],
 		Database: conn["database"],
 		TLSCAPem: conn["tls_ca_pem"],
+		// Cloud SQL tenants registered from GCP carry the instance
+		// connection name instead of a reachable host.
+		CloudSQLInstance:  conn["instance"],
+		CloudSQLPrivateIP: strings.EqualFold(conn["ip_type"], "private"),
 	}
 }
 

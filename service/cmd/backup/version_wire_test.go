@@ -127,6 +127,24 @@ func TestBinaryReportsItsBuildOnHealthzAndSession(t *testing.T) {
 		t.Errorf("/healthz status = %v, want %q — probe renamed its field", got, "ok")
 	}
 
+	// Cloud Run answers /healthz itself on *.run.app, so /health must serve the same body.
+	aliasResp, err := http.Get(base + "/health")
+	if err != nil {
+		t.Fatalf("get /health: %v", err)
+	}
+	var alias map[string]any
+	_ = json.NewDecoder(aliasResp.Body).Decode(&alias)
+	aliasResp.Body.Close()
+	if aliasResp.StatusCode != 200 || alias["version"] != wantVersion {
+		t.Errorf("/health = %d version %v, want 200 and %q", aliasResp.StatusCode, alias["version"], wantVersion)
+	}
+	if neg, err := http.Get(base + "/healthy"); err == nil {
+		neg.Body.Close()
+		if neg.StatusCode == 200 && strings.Contains(neg.Header.Get("Content-Type"), "json") {
+			t.Errorf("/healthy answered like a health route; the /health check above proves nothing")
+		}
+	}
+
 	// Surface 2: /api/v1/session carries the build (ungated).
 	resp, err := http.Get(base + "/api/v1/session")
 	if err != nil {

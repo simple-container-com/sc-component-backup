@@ -56,6 +56,12 @@ func InternalRunComplete(cfg InternalRunCompleteConfig) http.Handler {
 			http.Error(w, `{"error":"run id path param required"}`, http.StatusBadRequest)
 			return
 		}
+		// A worker token completes exactly the run it was minted for
+		// (Subject "worker:<runID>"), never another tenant's run.
+		if claims := ClaimsFromContext(r.Context()); claims == nil || claims.Op != OpWorker || claims.Subject != "worker:"+runID {
+			http.Error(w, `{"error":"token is not the worker credential for this run"}`, http.StatusForbidden)
+			return
+		}
 		var body InternalRunCompleteRequest
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			http.Error(w, `{"error":"invalid JSON body"}`, http.StatusBadRequest)

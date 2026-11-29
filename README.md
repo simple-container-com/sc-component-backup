@@ -200,13 +200,15 @@ go-embedb adoption only moves one of them.
 | `USE_GOEMBEDB` | `0` | `1` diverts the metadata backend onto the embedded listener. |
 | `GOEMBEDB_SQLITE_DIR` | `/tmp/goembedb/` | sqlite base dir (per-Lambda, warm-reused). |
 | `GOEMBEDB_REPLSET_NAME` | `backup-rs` | replica-set name the embed advertises. |
-| `GOEMBEDB_REPLICATION_BACKEND` | `s3` | replication substrate (`s3` is the only shipped backend today). |
+| `GOEMBEDB_REPLICATION_BACKEND` | derived | `gcs` when `GOEMBEDB_GCS_BUCKET` is set, else `s3` when `GOEMBEDB_S3_BUCKET` is set. |
+| `GOEMBEDB_GCS_BUCKET` | unset | GCS bucket for replication (native backend, generation-precondition CAS, ADC). Wins over `GOEMBEDB_S3_BUCKET`. **Required on Cloud Run** (`K_SERVICE` set): the service refuses to boot without it, for the same reason as Lambda below. |
+| `GOEMBEDB_GCS_PREFIX` | `sc-component-backup--staging/` | key prefix inside the GCS bucket. |
 | `GOEMBEDB_S3_BUCKET` | — | S3 bucket for active-active replication. Unset: on a long-lived host this is a single-node embed; **on Lambda the service refuses to boot with `GOEMBEDB_S3_BUCKET is required on Lambda …`**. The Lambda hard-fail is deliberate: without a shared bucket each warm container runs its own `/tmp`-backed store, the scheduler reads an empty sink on each cold start, and concludes a backup it already ran never happened — **re-running it**, permanent and recurring on every container recycle. Set the bucket BEFORE flipping `USE_GOEMBEDB=1`. |
 | `GOEMBEDB_S3_PREFIX` | `sc-component-backup--staging/` | key prefix inside the bucket. |
 | `GOEMBEDB_S3_REGION` | `$AWS_REGION` | bucket region. |
 | `GOEMBEDB_ACK_WAIT_LIVE_ONLY` | auto (on under Lambda) | guards against go-embedb Bug 13 — never wait for a replica that never came back. |
-| `GOEMBEDB_MAX_REPLICAS` | 10 under Lambda | upper bound on tracked replicas. |
-| `GOEMBEDB_HEARTBEAT_TTL` | 3m under Lambda | when a silent replica is dropped. |
+| `GOEMBEDB_MAX_REPLICAS` | 10 under Lambda | upper bound on tracked replicas. Cloud Run keeps one stable replica id (`cloudrun-<K_SERVICE>`), so no default is needed there. |
+| `GOEMBEDB_HEARTBEAT_TTL` | 90m under Lambda and Cloud Run | when a silent replica is dropped. Must stay well above the `bk-tick` cadence. |
 | `ADMIN_MIGRATION_TOKEN` | — | bearer for the migration endpoint. Set on the service **via the plugin's `config.migrationToken` as a `${secret:…}` value** (plaintext env is the pre-wire path and is discouraged — the per-function SecretsManager ARN is resolved once at startup; the gate compares against the plaintext, never the ARN string). Empty = route not mounted. |
 
 ### Building against go-embedb (a private dependency)

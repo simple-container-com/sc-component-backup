@@ -33,6 +33,11 @@ type Record struct {
 	// drift and no migration for existing records.
 	IntervalMinutes int  `bson:"intervalMinutes,omitempty" json:"intervalMinutes,omitempty"`
 	SoftDeleted     bool `bson:"softDeleted,omitempty" json:"softDeleted,omitempty"`
+
+	// PendingResources is request-only: the consumer's uses: entries the
+	// plugin had not seen yet (SC core walks uses: in map order). Existing
+	// resources of those clusters are kept. Never stored.
+	PendingResources []string `bson:"-" json:"pendingResources,omitempty"`
 }
 
 // Resource describes one sibling resource the consumer has (DB, S3, …).
