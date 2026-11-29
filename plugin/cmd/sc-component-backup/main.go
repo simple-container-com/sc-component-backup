@@ -317,6 +317,10 @@ var componentDefaultsJSON = func() []byte {
 		// own default is 128 MB / 30 s; the sweep does not fit in it.
 		"maxMemory": 512,
 		"timeout":   300,
+		// GCP Cloud Run (sc-plugin-gcp `cloudrun` template). Read only by
+		// that template; sc-plugin-aws ignores the key, and the cloudrun
+		// template ignores cloudExtras. See cloudRunDefaults.
+		"cloudrun": cloudRunDefaults(),
 		// The only `deployTo:` target with a per-plugin dispatch
 		// today. Operator can override to any aws-lambda-shaped
 		// template by name.
@@ -431,6 +435,69 @@ func schedulerTickRequest(requestID, path string) string {
 	}
 
 	return pApi.DefaultsSentinel + string(b)
+}
+
+// cloudRunDefaults is the `cloudrun` block of the component defaults:
+// the GCP counterpart of cloudExtras + the Lambda env, per the Lane A
+// CONTRACT (sections 2, 3, 6).
+//
+//   - Dumps run in-process on Cloud Run (no Fargate; the service detects
+//     K_SERVICE), inside the tick or Run Now request, which is what keeps
+//     CPU allocated. Hence the 3600 s request timeout (Cloud Run's max)
+//     and 2Gi: an archive is buffered in memory before upload, and the
+//     in-memory /tmp holds the go-embedb SQLite files.
+//   - go-embedb uses the native GCS backend on the same bucket as the
+//     archives; every AWS-only env the top-level defaults set is
+//     removed ("" deletes a key in cloudrun.env).
+//   - bk-tick mirrors the EventBridge rule: same path, method, body and
+//     2-minute cadence. The app JWT travels in X-SC-Authorization;
+//     Authorization carries Cloud Scheduler's OIDC token.
+//   - IAM: objectAdmin on the go-embedb state bucket (log, slots, CAS),
+//     objectCreator + objectViewer on the archive bucket (the same
+//     bucket unless the operator splits them), and cloudsql.client to
+//     reach Cloud SQL through the connector.
+func cloudRunDefaults() map[string]any {
+	const bucket = "$$sc:${resource:${name}.storage-bucket}"
+	return map[string]any{
+		"maxInstances": 1,
+		"concurrency":  80,
+		"cpuIdle":      true,
+		"timeout":      3600,
+		"memory":       "2Gi",
+		"storage": map[string]any{
+			"type":   "gcs",
+			"bucket": bucket,
+		},
+		"env": map[string]any{
+			"GOEMBEDB_S3_BUCKET":          "",
+			"GOEMBEDB_GCS_BUCKET":         bucket,
+			"STORAGE_REGION":              "",
+			"BACKUP_ECS_SUBNETS":          "",
+			"BACKUP_ECS_SECURITY_GROUPS":  "",
+			"BACKUP_ECS_CLUSTER_NAME":     "",
+			"BACKUP_ECS_TASK_FAMILY":      "",
+			"BACKUP_ECS_ASSIGN_PUBLIC_IP": "",
+			"BACKUP_TICK_BUDGET":          "25m",
+		},
+		"bucketRoles": []any{
+			map[string]any{"bucket": bucket, "role": "roles/storage.objectAdmin"},
+			map[string]any{"bucket": bucket, "role": "roles/storage.objectCreator"},
+			map[string]any{"bucket": bucket, "role": "roles/storage.objectViewer"},
+		},
+		"roles": []string{"roles/cloudsql.client"},
+		"schedules": []any{
+			map[string]any{
+				"name":            "bk-tick",
+				"cron":            "*/2 * * * *",
+				"timeZone":        "Etc/UTC",
+				"path":            "/api/v1/scheduler/tick",
+				"method":          http.MethodPost,
+				"body":            "{}",
+				"appToken":        "$$sc:${resource:${name}.scheduler-token}",
+				"attemptDeadline": 1800,
+			},
+		},
+	}
 }
 
 func (p *backupPlugin) Schema(_ context.Context, _ *scpluginv1.SchemaRequest) (*scpluginv1.SchemaResponse, error) {
@@ -567,6 +634,14 @@ func (p *backupPlugin) Schema(_ context.Context, _ *scpluginv1.SchemaRequest) (*
 				// Which consumer environments may register as tenants.
 				// Empty/absent allows all — the pre-filter behaviour.
 				"tenantEnvironments",
+				// GCP Cloud Run template block (schedules, IAM, scaling,
+				// env overlay), read only by sc-plugin-gcp's cloudrun.
+				"cloudrun",
+				// SC resource name of a gcp-cloudsql-postgres ->
+				// "project:region:instance", and whether to dial its
+				// private IP. sc-plugin-gcp does not publish either to
+				// consumers, so Postgres discovery needs them here.
+				"cloudSqlInstances", "cloudSqlPrivateIp",
 				// Removed in Tier-4 (sc-components-plugin-peer-invoke):
 				//   - databases: discovery is auto now (slice 1d.7, api v2026.11.59)
 				//   - atlasAdmin: creds live on the mongodb resource;
@@ -872,6 +947,14 @@ func (p *backupPlugin) PreProvision(stdctx context.Context, req *scpluginv1.PreP
 			}
 
 			if skipVPCLookup {
+				// No ECS off Lambda (Cloud Run dumps in-process): land the
+				// AWS-only extensions empty so no literal ${resource:...}
+				// survives into the dispatched env.
+				for _, k := range []string{"subnets-csv", "security-groups-csv", "assign-public-ip", "backup-agent-url"} {
+					if _, ok := tpl[k]; !ok {
+						tpl[k] = ""
+					}
+				}
 				collector.AddResourceTplExtension(req.GetResourceName(), tpl)
 				p.progress.Info("pre-provision", fmt.Sprintf("backup %q derived: %s", req.GetResourceName(), backupInternal.NotifyEnvDescription(notify)))
 				return nil

@@ -102,7 +102,7 @@ func NewBackupNowHandler(cfg BackupNowConfig) http.Handler {
 		// async goroutines). A missing sibling env is a configuration
 		// bug — fail loud rather than silently fall back to the broken
 		// in-process shape.
-		if strings.TrimSpace(os.Getenv("BACKUP_ECS_CLUSTER_NAME")) != "" {
+		if DispatchModeFromEnv(os.Getenv) == DispatchFargate {
 			fcfg, err := ReadFargateDispatchConfigFromEnv()
 			if err != nil {
 				http.Error(w, `{"error":"Fargate env misconfigured: `+jsonEscape(err.Error())+`"}`, http.StatusInternalServerError)
@@ -283,7 +283,7 @@ func MintWorkerJWT(signingKey []byte) MintWorkerJWTFn {
 	return func(runID, tenantStack string, ttl time.Duration) (string, error) {
 		now := time.Now()
 		claims := &Claims{
-			Op:     "worker",
+			Op:     OpWorker,
 			Tenant: tenantStack,
 			RegisteredClaims: jwt.RegisteredClaims{
 				Issuer:    "sc-component-backup",

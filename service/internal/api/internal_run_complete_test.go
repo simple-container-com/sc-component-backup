@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/simple-container-com/sc-component-backup/service/internal/backup"
 	"github.com/simple-container-com/sc-component-backup/service/internal/backup/scheduler"
@@ -35,14 +36,46 @@ func seedRun(t *testing.T, id string) *scheduler.InMemoryRunStore {
 
 func doComplete(t *testing.T, store scheduler.RunStore, id, body string) *httptest.ResponseRecorder {
 	t.Helper()
+	return doCompleteAs(t, store, id, body, &Claims{Op: OpWorker, RegisteredClaims: jwt.RegisteredClaims{Subject: "worker:" + id}})
+}
+
+func doCompleteAs(t *testing.T, store scheduler.RunStore, id, body string, claims *Claims) *httptest.ResponseRecorder {
+	t.Helper()
 	r := chi.NewRouter()
 	r.Method(http.MethodPost, "/api/v1/internal/runs/{id}/complete",
 		InternalRunComplete(InternalRunCompleteConfig{Runs: store}))
 	rr := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/internal/runs/"+id+"/complete", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
+	if claims != nil {
+		req = req.WithContext(context.WithValue(req.Context(), claimsKey{}, claims))
+	}
 	r.ServeHTTP(rr, req)
 	return rr
+}
+
+// A worker token minted for one run must not complete another, and a
+// non-worker token must not complete any. Both leave the row untouched.
+func TestInternalRunComplete_RejectsForeignCredentials(t *testing.T) {
+	cases := map[string]*Claims{
+		"other run's worker": {Op: OpWorker, RegisteredClaims: jwt.RegisteredClaims{Subject: "worker:r2"}},
+		"register token":     {Op: OpRegister, Tenant: "alpha", RegisteredClaims: jwt.RegisteredClaims{Subject: "worker:r1"}},
+		"operator token":     {Op: OpOperator},
+		"no claims":          nil,
+	}
+	for name, claims := range cases {
+		t.Run(name, func(t *testing.T) {
+			store := seedRun(t, "r1")
+			rr := doCompleteAs(t, store, "r1", `{"status":"ok","bytes":1}`, claims)
+			if rr.Code != http.StatusForbidden {
+				t.Fatalf("want 403, got %d", rr.Code)
+			}
+			run, _ := store.GetBackup(context.Background(), "r1")
+			if run.Status != backup.StatusRunning {
+				t.Fatalf("row changed to %q", run.Status)
+			}
+		})
+	}
 }
 
 // TestInternalRunComplete_HappyOk — status ok → row transitions to

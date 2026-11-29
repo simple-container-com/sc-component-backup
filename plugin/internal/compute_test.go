@@ -170,6 +170,25 @@ func TestReadDeployedServiceURL(t *testing.T) {
 //
 // The legacy key stays as the second candidate so an operator on an
 // older sc-plugin-aws still resolves.
+func TestReadDeployedServiceURL_CloudRunEndpoint(t *testing.T) {
+	v, ok := ReadDeployedServiceURL([]byte(`{"_deployed_service":{"Outputs":{"_endpoint_url":{"Value":"https://bk-x.a.run.app"},"infra-bk-staging-cloudrun-name":{"Value":"bk"}}}}`))
+	if !ok || v != "https://bk-x.a.run.app" {
+		t.Fatalf("got %q %v", v, ok)
+	}
+	v, ok = ReadDeployedServiceURL([]byte(`{"_deployed_service":{"Outputs":{"infra-bk-staging-cloudrun-url":{"Value":"https://bk-y.a.run.app"}}}}`))
+	if !ok || v != "https://bk-y.a.run.app" {
+		t.Fatalf("cloudrun-url fallback: got %q %v", v, ok)
+	}
+	// AWS keeps reading its Function URL first.
+	v, _ = ReadDeployedServiceURL([]byte(`{"_deployed_service":{"Outputs":{"_endpoint_url":{"Value":"https://other"},"infra-bk-staging-function-url":{"Value":"https://fn.lambda-url"}}}}`))
+	if v != "https://fn.lambda-url" {
+		t.Fatalf("function-url must win on AWS, got %q", v)
+	}
+	if _, ok := ReadDeployedServiceURL([]byte(`{"_deployed_service":{"Outputs":{"_endpoint_url":{"Value":""}}}}`)); ok {
+		t.Fatal("empty endpoint accepted")
+	}
+}
+
 func TestParentFunctionURLKeys(t *testing.T) {
 	RegisterTestingT(t)
 

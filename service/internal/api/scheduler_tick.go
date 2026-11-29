@@ -114,6 +114,12 @@ type SchedulerTickConfig struct {
 	//
 	// See `forge/docs/roadmap/items/go-embedb-snapshot-ticker-starves-on-lambda.md`.
 	ReplicationTick func(context.Context) error
+
+	// Sch runs dumps in-process when DispatchModeFromEnv says so (Cloud
+	// Run). Required there; unused on the Fargate path.
+	Sch *scheduler.Scheduler
+	// Getenv is injected for tests; defaults to os.Getenv.
+	Getenv func(string) string
 }
 
 // NewSchedulerTickHandler returns the chi handler. Reads config knobs
@@ -122,6 +128,9 @@ type SchedulerTickConfig struct {
 func NewSchedulerTickHandler(cfg SchedulerTickConfig) http.Handler {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
+	}
+	if cfg.Getenv == nil {
+		cfg.Getenv = os.Getenv
 	}
 	// A test that injects Ecs gets it used by the shared dispatch path.
 	if cfg.EcsFactory == nil && cfg.Ecs != nil {
@@ -184,6 +193,11 @@ func NewSchedulerTickHandler(cfg SchedulerTickConfig) http.Handler {
 		// AGENT_TOKEN, so the worker could never report completion.
 		// Both were invisible because only the scheduled path went
 		// through it and the scheduled path had never run.
+		if IsCloudRun(cfg.Getenv) {
+			inProcessTick(w, r, cfg)
+			return
+		}
+
 		fcfg, err := ReadFargateDispatchConfigFromEnv()
 		if err != nil {
 			tickError(w, "fargate dispatch config", err)

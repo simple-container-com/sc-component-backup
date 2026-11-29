@@ -35,6 +35,15 @@ type ConnectionSpec struct {
 	// AWS RDS region-bundles, CloudSQL via ServerCaCert. Empty when the
 	// consumer isn't configured for TLS verify.
 	TLSCAPem string
+	// CloudSQLInstance is a Cloud SQL connection name
+	// ("project:region:instance"). When set, the driver reaches the
+	// instance through the Cloud SQL connector (ADC) instead of Host.
+	CloudSQLInstance string
+	// CloudSQLPrivateIP dials the instance's private IP (needs VPC
+	// egress from the caller); default is the public IP.
+	CloudSQLPrivateIP bool
+	// SSLMode overrides libpq sslmode (postgres).
+	SSLMode string
 }
 
 // CollectionStat is one row of an engine's Inventory — per-collection

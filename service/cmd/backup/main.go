@@ -392,127 +392,67 @@ func main() {
 	router.Post("/api/v1/login", sessionCfg.Login)
 	router.Post("/api/v1/logout", sessionCfg.Logout)
 
-	// JWT-authenticated endpoints.
-	router.Group(func(r chi.Router) {
-		r.Use(api.JWTMiddleware([]byte(jwtSecret)))
-
-		// Core tenant / run surface (predates the SPA; plugin-auth path
-		// stays intact — register uses op=register claim).
-		r.Post("/api/v1/tenants/register", api.TenantsRegister(metaStore.Tenants()))
-		r.Get("/api/v1/tenants", api.TenantsList(metaStore.Tenants()))
-		r.Delete("/api/v1/tenants/{name}", api.TenantsDelete(api.TenantsDeleteConfig{
-			Tenants: metaStore.Tenants(),
-			Runs:    metaStore.Runs(),
-			Archive: archiveStore,
-		}).ServeHTTP)
-		r.Get("/api/v1/backups", api.NewBackupsListHandler(metaStore.Runs()).ServeHTTP)
-		r.Post("/api/v1/tenants/{stack}/backup-now", api.NewBackupNowHandler(api.BackupNowConfig{
-			Sch:          sch,
-			Tenants:      metaStore.Tenants(),
-			Runs:         metaStore.Runs(),
-			MintWorker:   api.MintWorkerJWT([]byte(jwtSecret)),
-			AgentURL:     strings.TrimRight(os.Getenv("BACKUP_AGENT_URL"), "/"),
-			PathTemplate: "", // scheduler default; shared string
-		}).ServeHTTP)
-		// Internal callback — the Fargate worker POSTs here on exit
-		// with status + size + s3 path + error. Service-token authed
-		// (JWTMiddleware above) with the op="worker" JWT minted by
-		// backup-now's MintWorker when it fired RunTask.
-		r.Post("/api/v1/internal/runs/{id}/complete", api.InternalRunComplete(api.InternalRunCompleteConfig{
-			Runs: metaStore.Runs(),
-		}).ServeHTTP)
-		r.Post("/api/v1/tenants/{stack}/restore", api.NewRestoreHandler(sch, metaStore.Runs()).ServeHTTP)
-		r.Get("/api/v1/restores/{id}", api.NewRestoreStatusHandler(metaStore.Runs()).ServeHTTP)
-
-		// Scheduler tick — EventBridge fires this every minute when
-		// deployTo: lambda (design doc §5.3). Walks tenants, fires ECS
-		// Fargate one-shot tasks per due tenant. ?force=true on an
-		// operator-driven call runs every tenant regardless of
-		// schedule. Nil Ecs here → handler builds its own client from
-		// the AWS SDK default config chain at first-tick time.
-		// Runs is what makes the due-check real: without it every tenant
-		// reads as never-backed-up and fires on every tick.
-		// Same dispatch wiring as Run Now above — deliberately, because
-		// the two go through one path now. MintWorker + AgentURL are
-		// what let the Fargate worker report completion; without them
-		// no run is ever recorded succeeded, every tenant stays due
-		// forever, and the tick dumps the whole fleet on every fire —
-		// 720 times a day at the `rate(2 minutes)` cadence `bk-tick`
-		// has run at since 2026-11-26.
-		r.Post("/api/v1/scheduler/tick", api.NewSchedulerTickHandler(api.SchedulerTickConfig{
+	// JWT-authenticated endpoints. Every route checks the token's op,
+	// not just its signature: see mountAPI.
+	backupNowCfg := api.BackupNowConfig{
+		Sch:          sch,
+		Tenants:      metaStore.Tenants(),
+		Runs:         metaStore.Runs(),
+		MintWorker:   api.MintWorkerJWT([]byte(jwtSecret)),
+		AgentURL:     strings.TrimRight(os.Getenv("BACKUP_AGENT_URL"), "/"),
+		PathTemplate: "", // scheduler default; shared string
+	}
+	mountAPI(router, []byte(jwtSecret), apiHandlers{
+		Register:      api.TenantsRegister(metaStore.Tenants()),
+		TenantsList:   api.TenantsList(metaStore.Tenants()),
+		TenantsDelete: api.TenantsDelete(api.TenantsDeleteConfig{Tenants: metaStore.Tenants(), Runs: metaStore.Runs(), Archive: archiveStore}),
+		BackupsList:   api.NewBackupsListHandler(metaStore.Runs()),
+		// Run Now: ECS Fargate on Lambda, in-process on Cloud Run and
+		// long-lived hosts (see api.DispatchModeFromEnv).
+		BackupNow: api.NewBackupNowHandler(backupNowCfg),
+		// The Fargate worker's completion callback, op=worker with the
+		// run id as subject.
+		RunComplete:   api.InternalRunComplete(api.InternalRunCompleteConfig{Runs: metaStore.Runs()}),
+		Restore:       api.NewRestoreHandler(sch, metaStore.Runs()),
+		RestoreStatus: api.NewRestoreStatusHandler(metaStore.Runs()),
+		// Scheduler tick: EventBridge (Lambda) or Cloud Scheduler (Cloud
+		// Run). Shares the Run Now dispatch path; MintWorker + AgentURL
+		// let a Fargate worker report completion, without which every
+		// tenant stays due forever and the tick dumps the whole fleet on
+		// every fire.
+		SchedulerTick: api.NewSchedulerTickHandler(api.SchedulerTickConfig{
 			Tenants:      metaStore.Tenants(),
 			Runs:         metaStore.Runs(),
 			Projects:     metaStore.Projects(),
-			MintWorker:   api.MintWorkerJWT([]byte(jwtSecret)),
-			AgentURL:     strings.TrimRight(os.Getenv("BACKUP_AGENT_URL"), "/"),
-			PathTemplate: "", // scheduler default; shared string
+			MintWorker:   backupNowCfg.MintWorker,
+			AgentURL:     backupNowCfg.AgentURL,
+			PathTemplate: "",
+			Sch:          sch,
 			// Nil on a non-goembedb stack; the handler skips it.
 			ReplicationTick: replicationTick,
-		}).ServeHTTP)
-
-		// SPA-facing read-only surface (slice 1e.2 2026-11-13). Mutating
-		// project CRUD + settings + stats endpoints stay TODO (slice 1e.3).
-		r.Get("/api/v1/meta", metaCfg.Meta)
-		r.Get("/api/v1/overview", overviewCfg.Overview)
-		r.Get("/api/v1/projects/{name}", projectsCfg.Project)
-		r.Get("/api/v1/projects/{name}/runs", projectsCfg.RunsForProject)
-
-		// Slice 1e.3 — project CRUD + setSecret.
-		r.Post("/api/v1/projects", projectsCfg.CreateProject)
-		r.Put("/api/v1/projects/{name}", projectsCfg.UpdateProject)
-		r.Delete("/api/v1/projects/{name}", projectsCfg.DeleteProject)
-		r.Put("/api/v1/projects/{name}/secret", projectsCfg.SetSecret)
-
-		// Slice 1e.3 — stats endpoints. Data flows from
-		// metaStore.Snapshots() through the stats aggregator and out
-		// as JSON matching the SPA's ProjectStats/ObjectStats/
-		// ObjectHistory TypeScript types. Snapshot ingestion from the
-		// scheduler is a follow-up slice — in the meantime a clean
-		// deploy answers these routes with empty series.
-		r.Get("/api/v1/projects/{name}/stats", statsCfg.ProjectStats)
-		r.Get("/api/v1/projects/{name}/stats/objects", statsCfg.ObjectStats)
-		r.Get("/api/v1/projects/{name}/stats/object-history", statsCfg.ObjectHistory)
-
-		// Slice 1e.3 — test-connection + cancel. test-connection wraps
-		// the Driver.Test shape (service/internal/backup/driver) so the
-		// SPA's NewProject form can validate a URI before committing;
-		// cancel marks the newest running BackupRun as cancelled
-		// (worker-side signal plumbing is a 1e.4 follow-up).
-		r.Post("/api/v1/test-connection", testConnCfg.TestConnection)
-		r.Post("/api/v1/projects/{name}/cancel", cancelCfg.Cancel)
-
-		// SPA SPA+API gap feature 1 (2026-11-18): archive inventory +
-		// presigned-URL download for the SPA's ArchivesTab.
-		//   - `GET /api/v1/projects/{name}/archives` groups the tenant's
-		//     successful backup runs by target database + attaches
-		//     retention keep-reasons so the operator sees what's
-		//     protecting each archive.
-		//   - `GET /api/v1/download?key=X` 302-redirects to a signed
-		//     GET URL on the archive store (short TTL). Browser follows
-		//     the redirect and downloads directly from S3 / FSStore —
-		//     the Lambda doesn't stream the body, so there's no 6 MB
-		//     API Gateway cap and no double egress.
-		// Both sit behind the JWT middleware (operator session).
-		r.Get("/api/v1/projects/{name}/archives", archivesCfg.Archives)
-		r.Get("/api/v1/download", downloadCfg.Download)
-
-		// SPA+API gap feature 2 (2026-11-18): alerts dismissal. The
-		// read side lives on /api/v1/overview — alerts are derived
-		// from recent runs, not stored. These two routes record the
-		// operator's dismissal state (per-id + a "clear all" cutoff
-		// high-water mark) so the Overview filter can hide them.
-		r.Post("/api/v1/alerts/{id}/dismiss", alertsCfg.DismissOne)
-		r.Post("/api/v1/alerts/dismiss-all", alertsCfg.DismissAll)
-
-		// SPA+API gap feature 3 (2026-11-18): Telegram notifications
-		// + settings read. The storage block in AppSettings mirrors
-		// the archive location; the notify.telegram slot carries
-		// chat_id + a token_set flag (never the token itself).
-		r.Get("/api/v1/settings", settingsCfg.Settings)
-		r.Post("/api/v1/settings/test-notify", settingsCfg.TestNotify)
-		r.Post("/api/v1/settings/telegram/check", settingsCfg.TelegramCheck)
-		r.Put("/api/v1/settings/telegram", settingsCfg.TelegramSave)
-		r.Delete("/api/v1/settings/telegram", settingsCfg.TelegramDisable)
+		}),
+		Meta:            http.HandlerFunc(metaCfg.Meta),
+		Overview:        http.HandlerFunc(overviewCfg.Overview),
+		Project:         http.HandlerFunc(projectsCfg.Project),
+		ProjectRuns:     http.HandlerFunc(projectsCfg.RunsForProject),
+		CreateProject:   http.HandlerFunc(projectsCfg.CreateProject),
+		UpdateProject:   http.HandlerFunc(projectsCfg.UpdateProject),
+		DeleteProject:   http.HandlerFunc(projectsCfg.DeleteProject),
+		SetSecret:       http.HandlerFunc(projectsCfg.SetSecret),
+		ProjectStats:    http.HandlerFunc(statsCfg.ProjectStats),
+		ObjectStats:     http.HandlerFunc(statsCfg.ObjectStats),
+		ObjectHistory:   http.HandlerFunc(statsCfg.ObjectHistory),
+		TestConnection:  http.HandlerFunc(testConnCfg.TestConnection),
+		Cancel:          http.HandlerFunc(cancelCfg.Cancel),
+		Archives:        http.HandlerFunc(archivesCfg.Archives),
+		Download:        http.HandlerFunc(downloadCfg.Download),
+		DismissOne:      http.HandlerFunc(alertsCfg.DismissOne),
+		DismissAll:      http.HandlerFunc(alertsCfg.DismissAll),
+		Settings:        http.HandlerFunc(settingsCfg.Settings),
+		TestNotify:      http.HandlerFunc(settingsCfg.TestNotify),
+		TelegramCheck:   http.HandlerFunc(settingsCfg.TelegramCheck),
+		TelegramSave:    http.HandlerFunc(settingsCfg.TelegramSave),
+		TelegramDisable: http.HandlerFunc(settingsCfg.TelegramDisable),
 	})
 
 	// Prometheus text-exposition. Unauthenticated: it exposes no

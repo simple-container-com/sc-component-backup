@@ -109,8 +109,7 @@ func (c *SessionConfig) Session(w http.ResponseWriter, r *http.Request) {
 		PasswordSet: c.OperatorPassword != "",
 		Version:     c.Version,
 	}
-	raw := tokenFromRequest(r)
-	if raw != "" && c.verifyToken(raw) {
+	if raw, ok := tokenFromRequest(r); ok && raw != "" && c.verifyOperatorToken(raw) {
 		resp.Authenticated = true
 	}
 	writeJSON(w, http.StatusOK, resp)
@@ -186,7 +185,9 @@ func (c *SessionConfig) mintOperatorJWT() (string, error) {
 	return t.SignedString(c.SigningKey)
 }
 
-func (c *SessionConfig) verifyToken(raw string) bool {
+// verifyOperatorToken reports a valid operator session. A consumer's
+// register token is a valid signature too, but it is not a session.
+func (c *SessionConfig) verifyOperatorToken(raw string) bool {
 	claims := &Claims{}
 	tok, err := jwt.ParseWithClaims(raw, claims, func(t *jwt.Token) (any, error) {
 		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
@@ -194,7 +195,7 @@ func (c *SessionConfig) verifyToken(raw string) bool {
 		}
 		return c.SigningKey, nil
 	}, jwt.WithValidMethods([]string{"HS256"}))
-	return err == nil && tok.Valid
+	return err == nil && tok.Valid && claims.Op == OpOperator
 }
 
 func (c *SessionConfig) cookieTTL() time.Duration {

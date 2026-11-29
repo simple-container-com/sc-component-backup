@@ -93,106 +93,22 @@ func bootGoEmbedOnce(logger *slog.Logger) (*goEmbed, error) {
 		ReplSetName: replSet,
 	}
 
-	// Replication substrate. OPTIONAL on long-lived hosts (ECS / VM /
-	// local smoke) — a single-node embed is a valid "just put it in
-	// sqlite" deploy because the one writer keeps state across requests.
-	//
-	// HARD-REQUIRED on Lambda. Lambda's `/tmp` is per-container and dies
-	// with every container recycle, so "no bucket" means every warm
-	// container runs its own ephemeral store. Backup's blast radius is
-	// the worst of the three component repos: the scheduler reads an
-	// empty sink on each cold start, concludes a backup it already ran
-	// never happened, and **re-runs it**. Permanent and recurring on
-	// every container recycle, not a one-time empty-store window.
-	//
-	// So on Lambda, refuse to boot rather than warn. Operator either
-	// sets GOEMBEDB_S3_BUCKET (step 2 of the cutover) or leaves
-	// USE_GOEMBEDB=0; there is no silent middle ground.
-	if bucket := os.Getenv("GOEMBEDB_S3_BUCKET"); bucket != "" {
-		region := envOrDefault("GOEMBEDB_S3_REGION", os.Getenv("AWS_REGION"))
-		rep := &ferretdb.ReplicationStorageConfig{
-			Backend:  "s3",
-			S3Bucket: bucket,
-			S3Prefix: envOrDefault("GOEMBEDB_S3_PREFIX", "sc-component-backup--staging/"),
-			S3Region: region,
-		}
-		if maxReplicas := envIntOrZero("GOEMBEDB_MAX_REPLICAS"); maxReplicas > 0 {
-			rep.MaxReplicas = maxReplicas
-		}
-		if ttl := envDurationOrZero("GOEMBEDB_HEARTBEAT_TTL"); ttl > 0 {
-			rep.HeartbeatTTL = ttl
-		}
-		// Lambda-correctness defaults. Explicit env overrides win so
-		// a long-lived deploy (ECS / VM) can turn them off, but the
-		// common case — sc-component-backup IS a Lambda — gets
-		// Bug 13 right without the operator remembering it.
-		if isLambda() {
-			if rep.HeartbeatTTL == 0 {
-				// 90m, NOT the 3m this used to be.
-				//
-				// go-embedb's loops no longer run on their own
-				// tickers here — a frozen Lambda does not tick, so
-				// they never fired at all. They are now driven from
-				// the EventBridge `bk-tick` rule. A heartbeat TTL
-				// must outlast that cadence with margin, or the slot
-				// is renewed on every tick and still reads as EXPIRED
-				// to peers in between — which looks identical from
-				// the outside to never renewing at all: peers see a
-				// dead replica, LiveWriters is empty, no readers
-				// start. Measured live 2026-11-25 on the smoke stack
-				// with the OLD 3m value against a ~4-min cadence:
-				// slot ages of 207s and 271s against a 180s TTL, i.e.
-				// expired.
-				//
-				// 90m was originally 3x the `rate(30 minutes)` that
-				// `bk-tick` fired at. THAT CADENCE IS NOW
-				// `rate(2 minutes)` (2026-11-26, see the long comment
-				// on the plugin's lambdaSchedules default), so 90m is
-				// no longer 3x anything — and it is deliberately
-				// LEFT HERE rather than re-derived down to 6m:
-				//
-				//   - The TTL bounds how long a DEAD replica keeps
-				//     holding a writer slot. Shortening it reclaims
-				//     those slots sooner, and a reclaim is exactly
-				//     what orphans an unreplayed write (the epoch
-				//     bumps and peer readers refuse every entry the
-				//     old epoch wrote). A LONG TTL is protective for
-				//     the bug the cadence change exists to fix.
-				//   - The cost of a long TTL is dead weight in the
-				//     slot table, which is a separate, tracked
-				//     problem with its own headroom lever —
-				//     `GOEMBEDB_MAX_REPLICAS` went to 24 on
-				//     2026-11-26 for precisely this. See
-				//     `go-embedb-slot-table-fills-under-tick-renewal`.
-				//   - A 2-minute tick also keeps ONE container warm
-				//     continuously, so the dead-weight inflow drops
-				//     on its own: fewer cold starts, fewer claims.
-				//
-				// go-embedb's Handler.TickNow warns when TTL < 2x the
-				// cadence it observes, so a future re-timing that
-				// inverts this says so in the log rather than
-				// degrading silently. Nothing warns about a TTL that
-				// is too GENEROUS — that is what this comment is for.
-				rep.HeartbeatTTL = 90 * time.Minute
-			}
-			if rep.MaxReplicas == 0 {
-				rep.MaxReplicas = 10
-			}
-			rep.AckWaitLiveOnly = true
-		}
-		// Explicit override still wins (useful for a non-Lambda
-		// deploy that nonetheless wants live-only — e.g. a smoke).
-		if envBool("GOEMBEDB_ACK_WAIT_LIVE_ONLY") {
-			rep.AckWaitLiveOnly = true
-		}
+	// Replication is optional on long-lived hosts (ECS / VM / local
+	// smoke) and mandatory on Lambda and Cloud Run, whose filesystems die
+	// with the instance: an empty sink on each cold start reads as "this
+	// backup never happened" and the scheduler re-runs it, on every
+	// recycle. See replicationFromEnv.
+	rep, err := replicationFromEnv(os.Getenv)
+	if err != nil {
+		return nil, err
+	}
+	if rep != nil {
 		cfg.ReplicationStorage = rep
 		logger.Info("goembedb replication configured",
-			"bucket", rep.S3Bucket, "prefix", rep.S3Prefix, "region", rep.S3Region,
-			"ackWaitLiveOnly", rep.AckWaitLiveOnly, "heartbeatTTL", rep.HeartbeatTTL)
-	} else if isLambda() {
-		return nil, fmt.Errorf("goembedb: GOEMBEDB_S3_BUCKET is required on Lambda — /tmp is per-container and ephemeral, which makes the scheduler re-run backups it already ran (empty sink on each cold start reads as 'never happened'). Set GOEMBEDB_S3_BUCKET (step 2 of the cutover) or leave USE_GOEMBEDB=0")
+			"backend", rep.Backend, "bucket", rep.S3Bucket+rep.GCSBucket, "prefix", rep.S3Prefix+rep.GCSPrefix,
+			"region", rep.S3Region, "ackWaitLiveOnly", rep.AckWaitLiveOnly, "heartbeatTTL", rep.HeartbeatTTL)
 	} else {
-		logger.Warn("GOEMBEDB_S3_BUCKET unset — running single-node, no replication")
+		logger.Warn("GOEMBEDB_GCS_BUCKET and GOEMBEDB_S3_BUCKET unset: running single-node, no replication")
 	}
 
 	fdb, err := ferretdb.New(cfg)
@@ -265,45 +181,80 @@ func metaURIForGoEmbed(baseURI string) string {
 	return baseURI + sep + "directConnection=true"
 }
 
+const defaultGoEmbedPrefix = "sc-component-backup--staging/"
+
+// replicationFromEnv maps the GOEMBEDB_* env to go-embedb's replication
+// config. GOEMBEDB_GCS_BUCKET wins over GOEMBEDB_S3_BUCKET.
+//
+// Lambda and Cloud Run get the same tuning: both freeze or throttle CPU
+// between requests, so go-embedb's loops only run inside bk-tick, and
+// both lose their filesystem with the instance, so a bucket is required.
+//
+// HeartbeatTTL defaults to 90m there, not the 3m other components use.
+// bk-tick fires every 2 minutes, but the TTL also bounds how long a dead
+// replica holds a writer slot, and a reclaim is what orphans an
+// unreplayed write (the epoch bumps and peers refuse the old epoch's
+// entries). A long TTL protects against that; its cost is dead weight in
+// the slot table, handled by GOEMBEDB_MAX_REPLICAS. Handler.TickNow warns
+// when the TTL drops below 2x the observed cadence.
+func replicationFromEnv(getenv func(string) string) (*ferretdb.ReplicationStorageConfig, error) {
+	or := func(name, def string) string {
+		if v := getenv(name); v != "" {
+			return v
+		}
+		return def
+	}
+	lambda := getenv("AWS_LAMBDA_FUNCTION_NAME") != ""
+	cloudRun := getenv("K_SERVICE") != ""
+
+	var rep *ferretdb.ReplicationStorageConfig
+	switch {
+	case getenv("GOEMBEDB_GCS_BUCKET") != "":
+		rep = &ferretdb.ReplicationStorageConfig{
+			Backend:   "gcs",
+			GCSBucket: getenv("GOEMBEDB_GCS_BUCKET"),
+			GCSPrefix: or("GOEMBEDB_GCS_PREFIX", defaultGoEmbedPrefix),
+		}
+	case getenv("GOEMBEDB_S3_BUCKET") != "":
+		rep = &ferretdb.ReplicationStorageConfig{
+			Backend:  "s3",
+			S3Bucket: getenv("GOEMBEDB_S3_BUCKET"),
+			S3Prefix: or("GOEMBEDB_S3_PREFIX", defaultGoEmbedPrefix),
+			S3Region: or("GOEMBEDB_S3_REGION", getenv("AWS_REGION")),
+		}
+	case lambda:
+		return nil, fmt.Errorf("goembedb: GOEMBEDB_S3_BUCKET is required on Lambda: /tmp is per-container and ephemeral, which makes the scheduler re-run backups it already ran (empty sink on each cold start reads as 'never happened'). Set GOEMBEDB_S3_BUCKET (step 2 of the cutover) or leave USE_GOEMBEDB=0")
+	case cloudRun:
+		return nil, fmt.Errorf("goembedb: GOEMBEDB_GCS_BUCKET is required on Cloud Run (K_SERVICE=%q): the instance filesystem is in memory and is wiped on every scale-to-zero, which makes the scheduler re-run backups it already ran. Set GOEMBEDB_GCS_BUCKET or leave USE_GOEMBEDB=0", getenv("K_SERVICE"))
+	default:
+		return nil, nil
+	}
+
+	if n, err := strconv.Atoi(getenv("GOEMBEDB_MAX_REPLICAS")); err == nil && n > 0 {
+		rep.MaxReplicas = n
+	}
+	if d, err := time.ParseDuration(getenv("GOEMBEDB_HEARTBEAT_TTL")); err == nil && d > 0 {
+		rep.HeartbeatTTL = d
+	}
+	if lambda || cloudRun {
+		if rep.HeartbeatTTL == 0 {
+			rep.HeartbeatTTL = 90 * time.Minute
+		}
+		if lambda && rep.MaxReplicas == 0 {
+			rep.MaxReplicas = 10
+		}
+		rep.AckWaitLiveOnly = true
+	}
+	switch getenv("GOEMBEDB_ACK_WAIT_LIVE_ONLY") {
+	case "1", "true", "TRUE", "yes", "on":
+		rep.AckWaitLiveOnly = true
+	}
+	return rep, nil
+}
+
 func envOrDefault(name, def string) string {
 	if v := os.Getenv(name); v != "" {
 		return v
 	}
 	return def
-}
-
-func envIntOrZero(name string) int {
-	v := os.Getenv(name)
-	if v == "" {
-		return 0
-	}
-	n, err := strconv.Atoi(v)
-	if err != nil || n < 0 {
-		return 0
-	}
-	return n
-}
-
-func envDurationOrZero(name string) time.Duration {
-	v := os.Getenv(name)
-	if v == "" {
-		return 0
-	}
-	d, err := time.ParseDuration(v)
-	if err != nil {
-		return 0
-	}
-	return d
-}
-
-func envBool(name string) bool {
-	switch os.Getenv(name) {
-	case "1", "true", "TRUE", "yes", "on":
-		return true
-	}
-	return false
-}
-
-func isLambda() bool {
-	return os.Getenv("AWS_LAMBDA_FUNCTION_NAME") != ""
 }

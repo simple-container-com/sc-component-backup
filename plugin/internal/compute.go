@@ -138,7 +138,8 @@ func (p *Processor) Process(ctx *sdk.Context, _ api.Stack, input api.ResourceInp
 	// the backup component's. Operators must list `my-backup` LAST in
 	// `uses:` for discovery to work. SC core sorting Component-type
 	// processors last is a separate api follow-up.
-	scopedResources, err := p.provisionScopedUsers(ctx.Context(), stackName, collector)
+	rawCfg, _ := extractConfigRaw(input.Descriptor)
+	scopedResources, err := p.provisionScopedUsers(ctx.Context(), stackName, collector, rawCfg)
 	if err != nil {
 		return nil, errors.Wrapf(err, "component %q scoped-user provisioning", resName)
 	}
@@ -317,11 +318,23 @@ func truncate(s string, limit int) string {
 // consumer deploy (per §P3 non-silent-skip rule) so the operator
 // sees the exact failure.
 func (p *Processor) provisionScopedUsers(
-	ctx context.Context, consumerStack string, collector pApi.ComputeContextCollector,
+	ctx context.Context, consumerStack string, collector pApi.ComputeContextCollector, rawCfg map[string]any,
 ) ([]TenantResource, error) {
-	discovered := discoverDatabasesFromCollector(collector)
+	var out []TenantResource
+	var discovered []discoveredDB
+	for _, db := range discoverDatabasesFromCollector(collector) {
+		if db.driver != "postgres" {
+			discovered = append(discovered, db)
+			continue
+		}
+		r, err := postgresTenantResource(db, consumerStack, CloudSQLInstancesFromConfig(rawCfg), CloudSQLPrivateIPFromConfig(rawCfg))
+		if err != nil {
+			return nil, errors.Wrapf(err, "component %q", consumerStack)
+		}
+		out = append(out, r)
+	}
 	if len(discovered) == 0 {
-		return nil, nil
+		return out, nil
 	}
 
 	if p.cfg.PeerDialer == nil {
@@ -334,7 +347,6 @@ func (p *Processor) provisionScopedUsers(
 	}
 	defer peer.Close()
 
-	var out []TenantResource
 	for _, db := range discovered {
 		if _, known := PluginForDriver(db.driver); !known {
 			// Driver not wired to a plugin name. Skip rather than
@@ -649,22 +661,35 @@ func ReadDeployedServiceURL(depOutputsJSON []byte) (string, bool) {
 	if v, ok := ds["url"].(string); ok && v != "" {
 		return v, true
 	}
-	// Shape 3: PluginResourceOutput — scan Outputs for a
-	// `*-function-url` / `*-lambda-url` key.
+	// Shape 3: PluginResourceOutput. The aws-lambda template's
+	// `*-function-url` / `*-lambda-url` first (unchanged AWS path),
+	// then the cloud-neutral `_endpoint_url` every component template
+	// publishes (the cloudrun template's run.app URI), then the cloudrun
+	// template's own `*-cloudrun-url`.
 	outs, ok := ds["Outputs"].(map[string]any)
 	if !ok {
 		return "", false
 	}
+	value := func(raw any) string {
+		valObj, _ := raw.(map[string]any)
+		v, _ := valObj["Value"].(string)
+		return v
+	}
 	for key, raw := range outs {
-		if !strings.HasSuffix(key, "-function-url") && !strings.HasSuffix(key, "-lambda-url") {
-			continue
+		if strings.HasSuffix(key, "-function-url") || strings.HasSuffix(key, "-lambda-url") {
+			if v := value(raw); v != "" {
+				return v, true
+			}
 		}
-		valObj, ok := raw.(map[string]any)
-		if !ok {
-			continue
-		}
-		if v, ok := valObj["Value"].(string); ok && v != "" {
-			return v, true
+	}
+	if v := value(outs["_endpoint_url"]); v != "" {
+		return v, true
+	}
+	for key, raw := range outs {
+		if strings.HasSuffix(key, "-cloudrun-url") {
+			if v := value(raw); v != "" {
+				return v, true
+			}
 		}
 	}
 	return "", false

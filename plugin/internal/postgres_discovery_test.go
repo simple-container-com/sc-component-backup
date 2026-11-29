@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) Simple Container
+
+package backup
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	pApi "github.com/simple-container-com/api/pkg/clouds/pulumi/api"
+)
+
+// gcpPostgresEnv is exactly what sc-plugin-gcp's
+// appendUsesPostgresResourceContext emits for a uses: consumer.
+func gcpPostgresEnv(resType string) *fakeCollector {
+	v := func(n, val string) pApi.ComputeEnvVariable {
+		return pApi.ComputeEnvVariable{Name: n, Value: val, ResourceName: "pg", ResourceType: resType, StackName: "infra"}
+	}
+	return &fakeCollector{
+		plain: []pApi.ComputeEnvVariable{
+			v("POSTGRES_USERNAME", "app"), v("POSTGRES_DATABASE", "app"),
+			v("POSTGRES_HOST", "localhost"), v("POSTGRES_PORT", "5432"),
+			v("PGHOST", "localhost"), v("PGUSER", "app"), v("PGDATABASE", "app"),
+		},
+		secret: []pApi.ComputeEnvVariable{v("POSTGRES_PASSWORD", "s3cret"), v("PGPASSWORD", "s3cret")},
+	}
+}
+
+func TestDiscover_GCPCloudSQLPostgres(t *testing.T) {
+	got := discoverDatabasesFromCollector(gcpPostgresEnv("gcp-cloudsql-postgres"))
+	if len(got) != 1 {
+		t.Fatalf("got %+v", got)
+	}
+	d := got[0]
+	if d.driver != "postgres" || d.user != "app" || d.password != "s3cret" || d.database != "app" || d.cluster != "pg" {
+		t.Fatalf("got %+v", d)
+	}
+}
+
+// POSTGRES_* from anything but sc-plugin-gcp's Cloud SQL resource is not
+// discovered: AWS consumers register exactly what they did before.
+func TestDiscover_PostgresFromOtherTypesIgnored(t *testing.T) {
+	for _, typ := range []string{"aws-rds-postgres", "", "postgres"} {
+		if got := discoverDatabasesFromCollector(gcpPostgresEnv(typ)); len(got) != 0 {
+			t.Errorf("type %q discovered %+v", typ, got)
+		}
+	}
+}
+
+func TestPostgresTenantResource(t *testing.T) {
+	db := discoveredDB{driver: "postgres", user: "app", password: "pw", database: "app", cluster: "pg"}
+	inst := map[string]string{"pg": "proj:europe-west1:pg--staging"}
+
+	r, err := postgresTenantResource(db, "svc", inst, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := r.Connection
+	if c["driver"] != "postgres" || c["instance"] != "proj:europe-west1:pg--staging" || c["user"] != "app" ||
+		c["password"] != "pw" || c["database"] != "app" || c["ip_type"] != "private" || c["host"] != "" {
+		t.Fatalf("connection %+v", c)
+	}
+	if r2, _ := postgresTenantResource(db, "svc", inst, false); r2.Connection["ip_type"] != "" {
+		t.Fatal("public IP must be the default")
+	}
+
+	if _, err := postgresTenantResource(db, "svc", map[string]string{}, false); err == nil || !strings.Contains(err.Error(), "cloudSqlInstances") {
+		t.Errorf("unmapped instance: %v", err)
+	}
+	if _, err := postgresTenantResource(db, "svc", map[string]string{"pg": "localhost"}, false); err == nil {
+		t.Error("malformed instance accepted")
+	}
+	noPw := db
+	noPw.password = ""
+	if _, err := postgresTenantResource(noPw, "svc", inst, false); err == nil {
+		t.Error("missing password accepted")
+	}
+}
+
+func TestCloudSQLConfigReaders(t *testing.T) {
+	raw := map[string]any{
+		"cloudSqlInstances": map[string]any{"pg": " p:r:i ", "bad": 3, "empty": ""},
+		"cloudSqlPrivateIp": true,
+	}
+	m := CloudSQLInstancesFromConfig(raw)
+	if len(m) != 1 || m["pg"] != "p:r:i" {
+		t.Fatalf("got %v", m)
+	}
+	if !CloudSQLPrivateIPFromConfig(raw) || CloudSQLPrivateIPFromConfig(map[string]any{}) {
+		t.Fatal("private ip flag")
+	}
+}
+
+// Postgres registration needs no peer-invoke (there is no Postgres mint
+// capability), so a nil PeerDialer still yields the resource; an
+// unmapped instance fails the registration instead of registering a
+// tenant that can never be reached.
+func TestProvisionScopedUsers_PostgresWithoutPeer(t *testing.T) {
+	p := NewProcessor(ProcessorConfig{})
+	raw := map[string]any{"cloudSqlInstances": map[string]any{"pg": "proj:europe-west1:pg"}}
+	got, err := p.provisionScopedUsers(context.Background(), "svc", gcpPostgresEnv("gcp-cloudsql-postgres"), raw)
+	if err != nil || len(got) != 1 || got[0].Connection["instance"] != "proj:europe-west1:pg" {
+		t.Fatalf("got %+v err=%v", got, err)
+	}
+	if _, err := p.provisionScopedUsers(context.Background(), "svc", gcpPostgresEnv("gcp-cloudsql-postgres"), map[string]any{}); err == nil {
+		t.Fatal("unmapped instance must fail the registration")
+	}
+}
