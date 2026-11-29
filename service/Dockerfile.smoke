@@ -42,8 +42,8 @@ RUN CGO_ENABLED=0 go build \
     -ldflags "-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.revision=${REVISION}" \
     -o /out/backup ./cmd/backup
 
-FROM alpine:3.20
-RUN apk add --no-cache ca-certificates mongodb-tools wget
+FROM alpine:3.24
+RUN apk upgrade --no-cache && apk add --no-cache ca-certificates mongodb-tools wget
 COPY --from=builder /out/backup /usr/local/bin/backup
 EXPOSE 8080
 ENTRYPOINT ["/usr/local/bin/backup"]
