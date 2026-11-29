@@ -22,7 +22,7 @@ go 1.27.3
 // from this repo's own SC registry (`.sc/secrets.yaml`, decrypted with
 // the single org-level SC_CONFIG) and reach the Docker build as a
 // buildx secret mount — see service/Dockerfile and README.md §Storage.
-replace github.com/FerretDB/FerretDB => github.com/simple-container-com/go-embedb v0.0.0-20261129195559-9d6a7636316f
+replace github.com/FerretDB/FerretDB => github.com/simple-container-com/go-embedb v0.0.0-20261129211143-2043f0c4747c
 
 require (
 	cloud.google.com/go/cloudsqlconn v1.27.1
@@ -44,7 +44,7 @@ require (
 	github.com/onsi/gomega v1.44.0
 	github.com/pkg/errors v0.9.1
 	github.com/prometheus/client_golang v1.25.0
-	github.com/simple-container-com/go-aws-lambda-sdk v0.0.0-20261129195556-f1952013b57e
+	github.com/simple-container-com/go-aws-lambda-sdk v0.0.0-20261129211138-0d4f20c9a2ab
 	go.mongodb.org/mongo-driver v1.17.10
 	google.golang.org/api v0.317.0
 	modernc.org/sqlite v1.62.0
