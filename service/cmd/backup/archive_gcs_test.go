@@ -24,9 +24,12 @@ func fakeGCS(t *testing.T, bucket string) (string, *atomic.Int32) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/storage/v1/b/"+bucket:
+			// Object-level roles only, as on Cloud Run: no storage.buckets.get.
+			http.Error(w, `{"error":{"code":403,"message":"storage.buckets.get denied"}}`, http.StatusForbidden)
+		case r.URL.Path == "/storage/v1/b/"+bucket+"/o":
 			probes.Add(1)
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"kind":"storage#bucket","name":"` + bucket + `"}`))
+			_, _ = w.Write([]byte(`{"kind":"storage#objects"}`))
 		case strings.HasPrefix(r.URL.Path, "/storage/v1/b/"):
 			http.Error(w, `{"error":{"code":404,"message":"Not Found"}}`, http.StatusNotFound)
 		case strings.HasSuffix(r.URL.Path, "/service-accounts/default/email"):

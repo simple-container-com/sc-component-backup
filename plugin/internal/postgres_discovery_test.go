@@ -107,3 +107,25 @@ func TestProvisionScopedUsers_PostgresWithoutPeer(t *testing.T) {
 		t.Fatal("unmapped instance must fail the registration")
 	}
 }
+
+func TestPostgresTenantResource_PublishedConnectionName(t *testing.T) {
+	col := gcpPostgresEnv("gcp-cloudsql-postgres")
+	col.plain = append(col.plain, pApi.ComputeEnvVariable{Name: "POSTGRES_INSTANCE_CONNECTION_NAME", Value: "p:europe-north1:pg--staging", ResourceName: "pg", ResourceType: "gcp-cloudsql-postgres", StackName: "infra"})
+	dbs := discoverDatabasesFromCollector(col)
+	if len(dbs) != 1 || dbs[0].instance != "p:europe-north1:pg--staging" {
+		t.Fatalf("got %+v", dbs)
+	}
+	r, err := postgresTenantResource(dbs[0], "svc", map[string]string{}, false)
+	if err != nil || r.Connection["instance"] != "p:europe-north1:pg--staging" {
+		t.Fatalf("published name not used: %v %+v", err, r)
+	}
+	r, err = postgresTenantResource(dbs[0], "svc", map[string]string{"pg": "o:europe-west1:override"}, false)
+	if err != nil || r.Connection["instance"] != "o:europe-west1:override" {
+		t.Fatalf("operator map must win: %v %+v", err, r)
+	}
+	bad := dbs[0]
+	bad.instance = "localhost"
+	if _, err := postgresTenantResource(bad, "svc", map[string]string{}, false); err == nil {
+		t.Fatal("a malformed published name must fail")
+	}
+}

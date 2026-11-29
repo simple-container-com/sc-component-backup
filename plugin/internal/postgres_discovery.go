@@ -43,8 +43,11 @@ var cloudSQLInstanceRe = regexp.MustCompile(`^[a-z0-9.:-]+:[a-z0-9-]+:[a-z0-9-]+
 // reached would only show up later as a failed backup.
 func postgresTenantResource(db discoveredDB, consumerStack string, instances map[string]string, privateIP bool) (TenantResource, error) {
 	inst, ok := instances[db.cluster]
+	if !ok && db.instance != "" {
+		inst, ok = db.instance, true
+	}
 	if !ok {
-		return TenantResource{}, errors.Errorf("postgres %q used by %q: add `cloudSqlInstances: {%s: <project:region:instance>}` to the backup component config (the instance is not published to consumers)", db.cluster, consumerStack, db.cluster)
+		return TenantResource{}, errors.Errorf("postgres %q used by %q: add `cloudSqlInstances: {%s: <project:region:instance>}` to the backup component config (this sc-plugin-gcp publishes no POSTGRES_INSTANCE_CONNECTION_NAME)", db.cluster, consumerStack, db.cluster)
 	}
 	if !cloudSQLInstanceRe.MatchString(inst) {
 		return TenantResource{}, errors.Errorf("cloudSqlInstances.%s=%q is not a project:region:instance connection name", db.cluster, inst)

@@ -388,6 +388,8 @@ func main() {
 	// /healthz now carries the build stamp (the only probe reachable
 	// without credentials — see api.Healthz comment).
 	router.Get("/healthz", api.Healthz(version))
+	// Cloud Run reserves paths ending in z on *.run.app.
+	router.Get("/health", api.Healthz(version))
 	router.Get("/api/v1/session", sessionCfg.Session)
 	router.Post("/api/v1/login", sessionCfg.Login)
 	router.Post("/api/v1/logout", sessionCfg.Logout)

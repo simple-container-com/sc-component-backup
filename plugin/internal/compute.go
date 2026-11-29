@@ -576,7 +576,10 @@ func extractConfigRaw(desc *api.ResourceDescriptor) (map[string]any, bool) {
 // In production, this is the consumer's deployed image version;
 // pre-slice-1a-wired, we use the resource name as the version marker.
 func deriveConsumerVersion(input api.ResourceInput) string {
-	return input.Descriptor.Name
+	if input.StackParams != nil {
+		return input.StackParams.Version
+	}
+	return ""
 }
 
 // readConsumerResources enumerates the consumer's sibling resources

@@ -48,6 +48,9 @@ type discoveredDB struct {
 	// POSTGRES_PASSWORD from sc-plugin-gcp). It owns the application's
 	// objects, which is what pg_restore --clean needs.
 	password string
+	// instance is POSTGRES_INSTANCE_CONNECTION_NAME when sc-plugin-gcp
+	// publishes it (project:region:instance).
+	instance string
 }
 
 // gcpCloudSQLPostgresType is the resource type sc-plugin-gcp stamps on
@@ -117,6 +120,7 @@ func discoverDatabasesFromCollector(collector pApi.ComputeContextCollector) []di
 			user:     byName["POSTGRES_USERNAME"],
 			password: byName["POSTGRES_PASSWORD"],
 			cluster:  byResource["POSTGRES_USERNAME"],
+			instance: byName["POSTGRES_INSTANCE_CONNECTION_NAME"],
 		})
 	}
 	// MySQL: follow-up when a database plugin emits it.

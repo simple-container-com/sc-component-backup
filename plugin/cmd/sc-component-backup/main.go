@@ -463,7 +463,11 @@ func cloudRunDefaults() map[string]any {
 		"concurrency":  80,
 		"cpuIdle":      true,
 		"timeout":      3600,
-		"memory":       "2Gi",
+		// Org Domain Restricted Sharing rejects allUsers; the service has its own auth.
+		"invoker": "public-iam-disabled",
+		// Signed archive download URLs sign as the runtime SA itself.
+		"selfTokenCreator": true,
+		"memory":           "2Gi",
 		"storage": map[string]any{
 			"type":   "gcs",
 			"bucket": bucket,
