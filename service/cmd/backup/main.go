@@ -52,6 +52,7 @@ import (
 
 	"github.com/simple-container-com/sc-component-backup/service/internal/api"
 	"github.com/simple-container-com/sc-component-backup/service/internal/backup/alerts"
+	"github.com/simple-container-com/sc-component-backup/service/internal/backup/driver"
 	"github.com/simple-container-com/sc-component-backup/service/internal/backup/meta"
 	"github.com/simple-container-com/sc-component-backup/service/internal/backup/notify"
 	"github.com/simple-container-com/sc-component-backup/service/internal/backup/scheduler"
@@ -182,6 +183,7 @@ func main() {
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	defer func() { _ = driver.CloseCloudSQLDialer() }()
 
 	// Slice 1e.4g — archive.Store from env (STORAGE_*).
 	//
@@ -350,9 +352,10 @@ func main() {
 	statsCfg := &api.StatsConfig{Snapshots: metaStore.Snapshots(), Runs: metaStore.Runs()}
 	downloadCfg := &api.DownloadConfig{Archive: archiveStore}
 	archivesCfg := &api.ArchivesConfig{
-		Tenants:  metaStore.Tenants(),
-		Runs:     metaStore.Runs(),
-		Projects: metaStore.Projects(),
+		Tenants:         metaStore.Tenants(),
+		Runs:            metaStore.Runs(),
+		Projects:        metaStore.Projects(),
+		StorageLocation: archiveLocation,
 	}
 	// Alerts feature 2 (SPA+API gap top-to-bottom roll, 2026-11-18):
 	// dismissal store persists per-id dismissals + a before-cutoff

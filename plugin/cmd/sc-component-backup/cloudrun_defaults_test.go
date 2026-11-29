@@ -74,7 +74,7 @@ func TestCloudRunDefaults_ResolveAndMirrorAWS(t *testing.T) {
 		}
 		roles[m["role"].(string)] = true
 	}
-	for _, r := range []string{"roles/storage.objectAdmin", "roles/storage.objectCreator", "roles/storage.objectViewer"} {
+	for _, r := range []string{"roles/storage.objectAdmin"} {
 		if !roles[r] {
 			t.Errorf("missing bucket role %s", r)
 		}

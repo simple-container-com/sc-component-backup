@@ -57,6 +57,9 @@ type ProcessorConfig struct {
 	// for mongodb, etc.). A nil dialer disables scoped-user mint;
 	// provisionScopedUsers returns an error naming the gap.
 	PeerDialer func(ctx context.Context) (*scPlugin.PeerClient, error)
+
+	// ConsumerUses is the consumer's uses: list (client descriptor).
+	ConsumerUses []string
 }
 
 // Processor is the ComputeProcessor for a `uses: [my-backup]` consumer.
@@ -142,6 +145,13 @@ func (p *Processor) Process(ctx *sdk.Context, _ api.Stack, input api.ResourceInp
 	scopedResources, err := p.provisionScopedUsers(ctx.Context(), stackName, collector, rawCfg)
 	if err != nil {
 		return nil, errors.Wrapf(err, "component %q scoped-user provisioning", resName)
+	}
+	record.PendingResources = pendingUses(p.cfg.ConsumerUses, resName, collector)
+	if len(record.PendingResources) > 0 && p.cfg.Progress != nil {
+		p.cfg.Progress.Info("compute-process", fmt.Sprintf(
+			"component %q: uses: entries %v had not run before this one (SC core walks uses: in map order); resources registered for them earlier are kept, new ones are picked up on the next deploy",
+			resName, record.PendingResources,
+		))
 	}
 	for _, r := range scopedResources {
 		record.Resources = append(record.Resources, r)
@@ -460,7 +470,7 @@ func (p *Processor) readServiceURL(input api.ResourceInput, deps pApi.ResourcesO
 			return s, nil
 		}
 		for k, v := range pro.Outputs {
-			if strings.HasSuffix(k, "-service-url") || strings.HasSuffix(k, "-function-url") {
+			if strings.HasSuffix(k, "-service-url") || strings.HasSuffix(k, "-function-url") || strings.HasSuffix(k, "-cloudrun-url") {
 				if s, ok := v.Value.(string); ok && !isUnsetServiceURL(s) {
 					return s, nil
 				}
@@ -594,9 +604,13 @@ func readConsumerResources(_ api.ResourceInput) []TenantResource {
 // key is the operator's `config.signingKey` secret value, the same key
 // the service was deployed with (as SERVICE_JWT_SECRET env).
 func mintJWT(signingKey, tenant string, lifetime time.Duration) (string, error) {
+	return mintJWTWithOp(signingKey, "register", tenant, lifetime)
+}
+
+func mintJWTWithOp(signingKey, op, tenant string, lifetime time.Duration) (string, error) {
 	now := time.Now().UTC()
 	claims := jwt.MapClaims{
-		"op":     "register",
+		"op":     op,
 		"tenant": tenant,
 		"iat":    now.Unix(),
 		"exp":    now.Add(lifetime).Unix(),
@@ -611,6 +625,10 @@ type TenantRecord struct {
 	StackName string           `json:"stackName"`
 	Version   string           `json:"version"`
 	Resources []TenantResource `json:"resources"`
+	// PendingResources names the consumer's uses: entries whose compute
+	// processor had not run yet, so the service keeps what an earlier
+	// deploy registered for them.
+	PendingResources []string `json:"pendingResources,omitempty"`
 }
 
 // TenantResource describes one sibling resource the consumer has
@@ -711,6 +729,11 @@ func parentFunctionURLKeys(parentStackName, resName, parentEnv string) []string 
 		// Published by sc-plugin-aws once the aws-lambda template names
 		// per-Component.
 		parentStackName + "-" + resName + "-" + parentEnv + "-function-url",
+		// The cloudrun template's per-service export (scope
+		// <stack>-<component>-<env>). _endpoint_url is deliberately not
+		// read: it is one stack-level key that every Component dispatch
+		// overwrites, so it may hold another Component's URL.
+		parentStackName + "-" + resName + "-" + parentEnv + "-cloudrun-url",
 		// Legacy: the template named every resource from the stack name
 		// alone, which allowed exactly one Component per parent stack.
 		// Kept so an older sc-plugin-aws still resolves.

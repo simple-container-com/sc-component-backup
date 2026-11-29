@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -139,6 +140,7 @@ func NewSchedulerTickHandler(cfg SchedulerTickConfig) http.Handler {
 			return injected, nil
 		}
 	}
+	inProcessRunning := &sync.Mutex{}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 
@@ -193,8 +195,10 @@ func NewSchedulerTickHandler(cfg SchedulerTickConfig) http.Handler {
 		// AGENT_TOKEN, so the worker could never report completion.
 		// Both were invisible because only the scheduled path went
 		// through it and the scheduled path had never run.
-		if IsCloudRun(cfg.Getenv) {
-			inProcessTick(w, r, cfg)
+		// Same decision as Run Now: Cloud Run and long-lived hosts without
+		// ECS dump in-process.
+		if DispatchModeFromEnv(cfg.Getenv) == DispatchInProcess {
+			inProcessTick(w, r, cfg, inProcessRunning)
 			return
 		}
 

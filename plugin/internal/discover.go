@@ -113,7 +113,13 @@ func discoverDatabasesFromCollector(collector pApi.ComputeContextCollector) []di
 	// secret POSTGRES_PASSWORD. The host is the consumer pod's proxy
 	// sidecar, useless to the backup service, so the instance is
 	// resolved separately (cloudSqlInstances).
-	if byType["POSTGRES_USERNAME"] == gcpCloudSQLPostgresType && byName["POSTGRES_USERNAME"] != "" {
+	// All parts must come from one resource: the collector keeps the first
+	// value per name, so another plugin's POSTGRES_DATABASE could otherwise
+	// be paired with this one's credentials.
+	pgRes := byResource["POSTGRES_USERNAME"]
+	pgConsistent := byResource["POSTGRES_PASSWORD"] == pgRes && byResource["POSTGRES_DATABASE"] == pgRes &&
+		(byName["POSTGRES_INSTANCE_CONNECTION_NAME"] == "" || byResource["POSTGRES_INSTANCE_CONNECTION_NAME"] == pgRes)
+	if byType["POSTGRES_USERNAME"] == gcpCloudSQLPostgresType && byName["POSTGRES_USERNAME"] != "" && pgConsistent {
 		out = append(out, discoveredDB{
 			driver:   "postgres",
 			database: byName["POSTGRES_DATABASE"],

@@ -193,9 +193,11 @@ func TestParentFunctionURLKeys(t *testing.T) {
 	RegisterTestingT(t)
 
 	keys := parentFunctionURLKeys("infra", "my-backup", "staging")
-	Expect(keys).To(HaveLen(2))
+	Expect(keys).To(HaveLen(3))
 	Expect(keys[0]).To(Equal("infra-my-backup-staging-function-url"))
-	Expect(keys[1]).To(Equal("infra-staging-function-url"))
+	Expect(keys[1]).To(Equal("infra-my-backup-staging-cloudrun-url"))
+	Expect(keys[2]).To(Equal("infra-staging-function-url"))
+	Expect(keys).NotTo(ContainElement("_endpoint_url"))
 
 	// A second Component on the same parent stack must not share the
 	// scoped key — that collision is the bug this ordering fixes.
@@ -203,5 +205,6 @@ func TestParentFunctionURLKeys(t *testing.T) {
 	Expect(other[0]).NotTo(Equal(keys[0]))
 	// ...while both still fall back to the same legacy key, which is
 	// exactly why it cannot be tried first.
-	Expect(other[1]).To(Equal(keys[1]))
+	Expect(other[1]).NotTo(Equal(keys[1]))
+	Expect(other[2]).To(Equal(keys[2]))
 }

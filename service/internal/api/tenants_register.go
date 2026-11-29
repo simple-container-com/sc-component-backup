@@ -50,6 +50,14 @@ func TenantsRegister(store tenant.Store) http.HandlerFunc {
 			return
 		}
 
+		pending := record.PendingResources
+		record.PendingResources = nil
+		if len(record.Resources) > 0 && len(pending) > 0 {
+			if existing, found, err := store.Get(r.Context(), record.StackName); err == nil && found {
+				record.Resources = keepPendingResources(record.Resources, existing.Resources, pending)
+			}
+		}
+
 		record.LastSeenAt = time.Now().UTC()
 		if record.CreatedAt.IsZero() {
 			record.CreatedAt = record.LastSeenAt

@@ -120,7 +120,7 @@ func (c *OverviewConfig) Overview(w http.ResponseWriter, r *http.Request) {
 	resp := OverviewResponse{
 		Projects: []ProjectSummary{},
 		Running:  []RunningOp{},
-		Storage:  StorageStatus{Kind: "s3", Location: c.StorageLocation, OK: true},
+		Storage:  StorageStatus{Kind: StorageKind(c.StorageLocation), Location: c.StorageLocation, OK: true},
 		Alerts:   []Alert{},
 	}
 	tenants, err := c.Tenants.List(r.Context())
@@ -191,7 +191,7 @@ func tenantToProjectSummary(ctx context.Context, t tenant.Record, runs scheduler
 		if db := res.Connection["database"]; db != "" {
 			databases[db] = struct{}{}
 		}
-		summary.URISet = summary.URISet || res.Connection["uri"] != ""
+		summary.URISet = summary.URISet || connectionConfigured(res.Connection)
 	}
 	for db := range databases {
 		summary.Databases = append(summary.Databases, db)

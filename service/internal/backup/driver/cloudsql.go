@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"regexp"
 	"sync"
@@ -26,13 +27,30 @@ type CloudSQLDialer interface {
 // service account, which needs roles/cloudsql.client).
 var cloudSQLDialerFactory = defaultCloudSQLDialer
 
+type closableDialer interface {
+	CloudSQLDialer
+	Close() error
+}
+
+// newConnector is swapped by tests. A failed init is not cached, so a
+// cold-start metadata hiccup does not disable Cloud SQL backups until the
+// container is replaced.
+var newConnector = func(ctx context.Context) (closableDialer, error) {
+	d, err := cloudsqlconn.NewDialer(context.WithoutCancel(ctx))
+	if err != nil {
+		return nil, err
+	}
+	return connectorDialer{d: d}, nil
+}
+
 var (
-	connectorOnce sync.Once
-	connector     *cloudsqlconn.Dialer
-	connectorErr  error
+	connectorMu sync.Mutex
+	connector   closableDialer
 )
 
 type connectorDialer struct{ d *cloudsqlconn.Dialer }
+
+func (c connectorDialer) Close() error { return c.d.Close() }
 
 func (c connectorDialer) Dial(ctx context.Context, instance string, privateIP bool) (net.Conn, error) {
 	var opts []cloudsqlconn.DialOption
@@ -43,13 +61,28 @@ func (c connectorDialer) Dial(ctx context.Context, instance string, privateIP bo
 }
 
 func defaultCloudSQLDialer(ctx context.Context) (CloudSQLDialer, error) {
-	connectorOnce.Do(func() {
-		connector, connectorErr = cloudsqlconn.NewDialer(context.WithoutCancel(ctx))
-	})
-	if connectorErr != nil {
-		return nil, fmt.Errorf("cloud sql connector (ADC): %w", connectorErr)
+	connectorMu.Lock()
+	defer connectorMu.Unlock()
+	if connector == nil {
+		d, err := newConnector(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("cloud sql connector (ADC): %w", err)
+		}
+		connector = d
 	}
-	return connectorDialer{d: connector}, nil
+	return connector, nil
+}
+
+// CloseCloudSQLDialer stops the shared connector's background refresh.
+func CloseCloudSQLDialer() error {
+	connectorMu.Lock()
+	defer connectorMu.Unlock()
+	if connector == nil {
+		return nil
+	}
+	err := connector.Close()
+	connector = nil
+	return err
 }
 
 var cloudSQLInstanceRe = regexp.MustCompile(`^[a-z0-9.:-]+:[a-z0-9-]+:[a-z0-9-]+$`)
@@ -97,6 +130,9 @@ func openCloudSQLTunnel(ctx context.Context, instance string, privateIP bool) (*
 				defer client.Close()
 				upstream, err := dialer.Dial(ctx, instance, privateIP)
 				if err != nil {
+					// libpq only reports "server closed the connection"; the
+					// IAM or network cause is here.
+					slog.WarnContext(ctx, "cloud sql dial failed", "instance", instance, "privateIp", privateIP, "err", err)
 					return
 				}
 				defer upstream.Close()

@@ -93,7 +93,7 @@ func cleanupScopedUsers(ctx context.Context, publisher *scPlugin.Publisher, req 
 
 	for _, resName := range prefixes {
 		publisher.Info("pre-destroy", fmt.Sprintf("scoped-user cleanup for component %q", resName))
-		cleanupOneComponent(ctx, publisher, resName, outputs, peerDialer)
+		cleanupOneComponent(ctx, publisher, resName, req.GetHeader().GetEnvironment(), outputs, peerDialer)
 	}
 }
 
@@ -117,12 +117,12 @@ func discoverComponentPrefixes(outputs map[string][]byte) []string {
 // resource issues a peer.PluginInvoke(<owning-plugin>, "delete-scoped-user",
 // {cluster, username}). All failures swallow; orphan users are a
 // documented limitation (see cleanupScopedUsers header).
-func cleanupOneComponent(ctx context.Context, publisher *scPlugin.Publisher, resName string, outputs map[string][]byte, peerDialer func(context.Context) (*scPlugin.PeerClient, error)) {
+func cleanupOneComponent(ctx context.Context, publisher *scPlugin.Publisher, resName, env string, outputs map[string][]byte, peerDialer func(context.Context) (*scPlugin.PeerClient, error)) {
 	signingKey := readStackOutputString(outputs, resName+"-signing-key")
 	serviceURL := readStackOutputString(outputs, resName+"-service-url")
 
 	if isUnsetServiceURL(serviceURL) {
-		serviceURL = scanForFunctionURL(outputs)
+		serviceURL = scanForFunctionURL(outputs, resName, env)
 	}
 
 	if signingKey == "" || isUnsetServiceURL(serviceURL) {
@@ -130,7 +130,8 @@ func cleanupOneComponent(ctx context.Context, publisher *scPlugin.Publisher, res
 		return
 	}
 
-	token, err := mintJWT(signingKey, "pre-destroy-cleanup", jwtLifetime)
+	// GET /api/v1/tenants is operator-only; a register token gets 403.
+	token, err := mintJWTWithOp(signingKey, "operator", "pre-destroy-cleanup", jwtLifetime)
 	if err != nil {
 		publisher.Warn("pre-destroy", fmt.Sprintf("component %q: mint JWT: %v — swallowed", resName, err))
 		return
@@ -209,9 +210,10 @@ func readStackOutputString(outputs map[string][]byte, key string) string {
 // own `*-function-url` export. Used as the fallback when the backup
 // plugin's own `-service-url` export is the pre-slice-1a placeholder
 // (same cascade as `readServiceURL`).
-func scanForFunctionURL(outputs map[string][]byte) string {
+func scanForFunctionURL(outputs map[string][]byte, resName, env string) string {
+	cloudRunSuffix := "-" + resName + "-" + env + "-cloudrun-url"
 	for k := range outputs {
-		if !strings.HasSuffix(k, "-function-url") {
+		if !strings.HasSuffix(k, "-function-url") && (env == "" || !strings.HasSuffix(k, cloudRunSuffix)) {
 			continue
 		}
 		if s := readStackOutputString(outputs, k); !isUnsetServiceURL(s) {

@@ -270,6 +270,14 @@ func (p *PostgresDriver) Test(ctx context.Context, conn ConnectionSpec) (TestRes
 	res := TestResult{
 		ClientVersion: toolVersion(ctx, "pg_dump", "--version"),
 	}
+	// One Cloud SQL tunnel for both probes. Behind it libpq talks to
+	// loopback while the connector does mutual TLS, so no sslmode advice.
+	conn, closeTunnel, terr := withCloudSQL(ctx, conn)
+	if terr != nil {
+		res.Error = redact(terr.Error(), secretsFromConn(conn))
+		return res, nil
+	}
+	defer closeTunnel()
 	// server_version is a GUC; `show server_version` returns one line
 	// like "16.1 (Debian 16.1-1.pgdg120+1)". We just want the major.
 	rows, err := p.psql(ctx, conn, "show server_version", "", 15*time.Second)

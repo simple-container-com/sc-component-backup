@@ -57,6 +57,7 @@ type apiHandlers struct {
 // operator-only (the SPA session or an operator-minted bearer).
 func mountAPI(router chi.Router, signingKey []byte, h apiHandlers) {
 	router.Group(func(r chi.Router) {
+		r.Use(api.RedactSecrets)
 		r.Use(api.JWTMiddleware(signingKey))
 
 		r.With(api.RequireOp(api.OpRegister)).Post("/api/v1/tenants/register", h.Register.ServeHTTP)

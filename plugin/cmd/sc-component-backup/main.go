@@ -452,10 +452,10 @@ func schedulerTickRequest(requestID, path string) string {
 //   - bk-tick mirrors the EventBridge rule: same path, method, body and
 //     2-minute cadence. The app JWT travels in X-SC-Authorization;
 //     Authorization carries Cloud Scheduler's OIDC token.
-//   - IAM: objectAdmin on the go-embedb state bucket (log, slots, CAS),
-//     objectCreator + objectViewer on the archive bucket (the same
-//     bucket unless the operator splits them), and cloudsql.client to
-//     reach Cloud SQL through the connector.
+//   - IAM: objectAdmin on the shared state + archive bucket (go-embedb
+//     log, slots, CAS, and the archives; it includes create and view),
+//     and cloudsql.client to reach Cloud SQL through the connector. An
+//     operator who splits the buckets adds a bucketRoles entry.
 func cloudRunDefaults() map[string]any {
 	const bucket = "$$sc:${resource:${name}.storage-bucket}"
 	return map[string]any{
@@ -485,8 +485,6 @@ func cloudRunDefaults() map[string]any {
 		},
 		"bucketRoles": []any{
 			map[string]any{"bucket": bucket, "role": "roles/storage.objectAdmin"},
-			map[string]any{"bucket": bucket, "role": "roles/storage.objectCreator"},
-			map[string]any{"bucket": bucket, "role": "roles/storage.objectViewer"},
 		},
 		"roles": []string{"roles/cloudsql.client"},
 		"schedules": []any{
@@ -1092,9 +1090,14 @@ func (p *backupPlugin) ComputeProcess(stdctx context.Context, req *scpluginv1.Co
 		return scPlugin.NewPeerClient(ctx, p.broker, reqHeader)
 	}
 
+	clientCfg, cErr := runtime.ClientDescriptorRawFromComputeProcessRequest(req)
+	if cErr != nil {
+		p.progress.Warn("compute-process", "client descriptor decode: "+cErr.Error())
+	}
 	processor := backupInternal.NewProcessor(backupInternal.ProcessorConfig{
-		Progress:   p.progress,
-		PeerDialer: peerDialer,
+		Progress:     p.progress,
+		PeerDialer:   peerDialer,
+		ConsumerUses: backupInternal.UsesFromClientDescriptor(clientCfg),
 	})
 
 	// Seed the plugin's collector from `ComputeProcessRequest.compute_env_vars`

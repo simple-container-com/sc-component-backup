@@ -14,10 +14,9 @@ import (
 // TenantsList returns the handler for GET /api/v1/tenants.
 //
 // Consumed by the embedded SPA. Returns all currently-registered tenants,
-// including soft-deleted ones for operator visibility. JWT-authed via the
-// middleware; the handler does NOT further restrict by claims (a signed
-// token is enough for the backup — real components may gate by operator
-// role).
+// including soft-deleted ones for operator visibility. Operator-only
+// (mountAPI). Connection credentials are never returned: passwords become
+// "[redacted]" plus "<key>_set", URIs keep the user but lose the password.
 func TenantsList(store tenant.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		rows, err := store.List(r.Context())
@@ -28,6 +27,14 @@ func TenantsList(store tenant.Store) http.HandlerFunc {
 		}
 		if rows == nil {
 			rows = []tenant.Record{}
+		}
+		for i := range rows {
+			res := make([]tenant.Resource, len(rows[i].Resources))
+			for j, r := range rows[i].Resources {
+				r.Connection = RedactConnection(r.Connection)
+				res[j] = r
+			}
+			rows[i].Resources = res
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
