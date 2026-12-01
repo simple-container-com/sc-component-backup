@@ -22,7 +22,7 @@ go 1.27.3
 // from this repo's own SC registry (`.sc/secrets.yaml`, decrypted with
 // the single org-level SC_CONFIG) and reach the Docker build as a
 // buildx secret mount — see service/Dockerfile and README.md §Storage.
-replace github.com/FerretDB/FerretDB => github.com/simple-container-com/go-embedb v0.0.0-20261129211143-2043f0c4747c
+replace github.com/FerretDB/FerretDB => github.com/simple-container-com/go-embedb v0.0.0-20261201183837-307ca5ba0196
 
 require (
 	cloud.google.com/go/cloudsqlconn v1.27.1
