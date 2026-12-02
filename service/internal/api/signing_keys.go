@@ -21,7 +21,7 @@ type SigningKeys struct {
 }
 
 // tenantOps are the ops a consumer mints with signingKey.
-var tenantOps = map[string]bool{OpRegister: true}
+var tenantOps = map[string]bool{OpRegister: true, OpDeregister: true}
 
 // NewSigningKeys validates an optional operator key against the tenant one.
 func NewSigningKeys(tenant, operator string) (SigningKeys, error) {

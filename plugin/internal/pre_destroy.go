@@ -17,7 +17,10 @@ import (
 	scpluginv1 "github.com/simple-container-com/api/pkg/plugin/proto/v1"
 )
 
-// PreDestroy is the backup's pre-destroy hook.
+// PreDestroy is the backup's pre-destroy hook. On a consumer (child) stack
+// destroy it deregisters the consumer from each backup it used (see
+// DeregisterUsed); the rest of this comment is about the component's own
+// destroy.
 //
 // Fires when the plugin's OWN resource (`my-backup`) is being destroyed —
 // NOT when consumers that `uses: [my-backup]` are being destroyed. The
@@ -44,6 +47,7 @@ func PreDestroy(ctx context.Context, publisher *scPlugin.Publisher, req *scplugi
 	publisher.Info("pre-destroy", fmt.Sprintf("stack outputs: %d key(s)", len(outputs)))
 
 	cleanupScopedUsers(ctx, publisher, req, peerDialer)
+	DeregisterUsed(ctx, publisher, req)
 
 	return nil
 }
@@ -164,6 +168,9 @@ func cleanupOneComponent(ctx context.Context, publisher *scPlugin.Publisher, res
 				continue
 			}
 			username := extractUsernameFromMongoURI(r.Connection["uri"])
+			if username == "" {
+				username = r.Connection["user"]
+			}
 			if !strings.HasPrefix(username, "backup-") && !strings.HasPrefix(username, "sc-component-backup-") && !strings.HasPrefix(username, "peer-") {
 				// Not one we minted (legacy stacks may have different
 				// prefixes); skip.

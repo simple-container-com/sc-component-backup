@@ -641,6 +641,9 @@ func (p *backupPlugin) Schema(_ context.Context, _ *scpluginv1.SchemaRequest) (*
 				// Which consumer environments may register as tenants.
 				// Empty/absent allows all — the pre-filter behaviour.
 				"tenantEnvironments",
+				// Deregister a consumer when its stack is destroyed
+				// (default true). Read at PreDestroy, so not provision-only.
+				"deregisterOnDestroy",
 				// GCP Cloud Run template block (schedules, IAM, scaling,
 				// env overlay), read only by sc-plugin-gcp's cloudrun.
 				"cloudrun",
@@ -1145,9 +1148,10 @@ func (p *backupPlugin) ComputeProcess(stdctx context.Context, req *scpluginv1.Co
 	return resp, nil
 }
 
-// PreDestroy is called when the backup component resource itself is being
-// destroyed (operator removes `my-backup` from server.yaml, or destroys the
-// whole parent stack). The engine's reverse-topo order means consumers are
+// PreDestroy is called for every consumer stack destroy, where it
+// deregisters that consumer (backupInternal.DeregisterUsed), and when the
+// backup component resource itself is being destroyed (operator removes
+// `my-backup` from server.yaml, or destroys the whole parent stack). The engine's reverse-topo order means consumers are
 // destroyed BEFORE the backup — by the time this fires, no tenant row has
 // a live consumer anymore. For a real component, this is where the cron
 // scheduler stops, pending backups flush, S3 writers close. For backup,

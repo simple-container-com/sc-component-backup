@@ -46,6 +46,8 @@ const (
 	// OpWorker is the one-shot dump worker's completion callback
 	// credential, minted per run by MintWorkerJWT.
 	OpWorker = "worker"
+	// OpDeregister retires the one tenant named in the token's sub.
+	OpDeregister = "deregister"
 )
 
 // SCAuthorizationHeader carries the app JWT when Authorization is taken
