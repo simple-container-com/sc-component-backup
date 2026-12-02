@@ -111,6 +111,50 @@ plugin's `lambdaSchedules` default.
 > the schedule itself. See `schedulerTickRequest` in
 > `plugin/cmd/sc-component-backup/main.go`.
 
+### Operator signing key
+
+`signingKey` cannot be kept from consumers: every consumer deploy reads it to mint
+its own tenant tokens. Without a second key, anyone who can deploy a consumer can
+also sign `op: "operator"`, `op: "scheduler"` and `op: "worker"` tokens and gets the operator API. Set `operatorSigningKey` to a different
+32+-byte secret and the service accepts those tokens only when they are signed with it:
+
+```yaml
+    signingKey:         "${secret:backup-signing-key}"           # tenant tokens only
+    operatorSigningKey: "${secret:backup-operator-signing-key}"  # `op: "operator"`, `op: "scheduler"` and `op: "worker"` tokens
+```
+
+It is provision-only: core keeps it out of the consumer's view, and the service
+receives it as `SERVICE_OPERATOR_JWT_SECRET`. Operator UI sessions are signed with it
+too. If it is unset, one key verifies everything as before, and the service logs a
+WARN at startup. If it is set but shorter than 32 bytes, or equal to `signingKey`,
+the service refuses to start.
+
+Migrating an existing deployment:
+
+1. Generate a new secret, e.g. `openssl rand -base64 48`, and store it as
+   `backup-operator-signing-key`.
+2. Re-mint the scheduler token with the new key and replace the value of the
+   `schedulerToken` secret. A token signed with `signingKey` is refused once the key is set:
+
+   ```python
+   jwt.encode({"op": "scheduler", "sub": "scheduler",
+               "iat": now, "nbf": now, "exp": now + 10*365*24*3600},
+              operator_signing_key, algorithm="HS256")
+   ```
+3. Add `operatorSigningKey` to the component config and provision the parent stack.
+   Existing operator sessions end, so log in again. Privileged tokens that anyone
+   minted earlier with `signingKey` stop working at the same moment.
+4. Worker callback tokens are signed with the operator key as well. A Fargate run
+   started before the switch reports completion with an old token, gets 401, and shows
+   up as a stale run.
+5. PreDestroy signs its operator call with the `<name>-operator-key` stack output,
+   which Provision exports. A component destroyed before one provision with the key
+   still signs with `signingKey`; its call is refused, and scoped-user cleanup is
+   skipped and logged.
+
+Residual risk, not addressed here: `signingKey` is still one symmetric key shared by
+every consumer, so a consumer that holds it can mint `register` tokens for any other tenant.
+
 ## Three Go modules
 
 ```

@@ -55,10 +55,10 @@ type apiHandlers struct {
 // would let any tenant list, dump, restore or delete every other tenant.
 // Machine routes accept exactly their own op; everything else is
 // operator-only (the SPA session or an operator-minted bearer).
-func mountAPI(router chi.Router, signingKey []byte, h apiHandlers) {
+func mountAPI(router chi.Router, keys api.SigningKeys, h apiHandlers) {
 	router.Group(func(r chi.Router) {
 		r.Use(api.RedactSecrets)
-		r.Use(api.JWTMiddleware(signingKey))
+		r.Use(api.KeyedJWTMiddleware(keys))
 
 		r.With(api.RequireOp(api.OpRegister)).Post("/api/v1/tenants/register", h.Register.ServeHTTP)
 		r.With(api.RequireOp(api.OpScheduler, api.OpOperator)).Post("/api/v1/scheduler/tick", h.SchedulerTick.ServeHTTP)
