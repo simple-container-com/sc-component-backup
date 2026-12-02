@@ -23,8 +23,13 @@ const pdKey = "0123456789abcdef0123456789abcdef-predestroy"
 // RequireOp(operator), anything else gets 403.
 func operatorOnlyTenants(t *testing.T, served *atomic.Int32) *httptest.Server {
 	t.Helper()
+	return operatorOnlyTenantsWithKey(t, served, pdKey)
+}
+
+func operatorOnlyTenantsWithKey(t *testing.T, served *atomic.Int32, key string) *httptest.Server {
+	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		tok, err := jwt.Parse(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), func(*jwt.Token) (any, error) { return []byte(pdKey), nil })
+		tok, err := jwt.Parse(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), func(*jwt.Token) (any, error) { return []byte(key), nil })
 		if err != nil || r.URL.Path != "/api/v1/tenants" {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
@@ -86,5 +91,27 @@ func TestPreDestroy_CloudRunURLFallback(t *testing.T) {
 	})
 	if served.Load() != 1 {
 		t.Fatalf("tenants list served=%d, want 1 via infra-my-backup-staging-cloudrun-url", served.Load())
+	}
+}
+
+// TestPreDestroy_UsesOperatorKeyWhenExported: with operatorSigningKey set the
+// service only accepts op=operator signed with it, not with signingKey.
+func TestPreDestroy_UsesOperatorKeyWhenExported(t *testing.T) {
+	const opKey = "fedcba9876543210fedcba9876543210-operator"
+	var served atomic.Int32
+	srv := operatorOnlyTenantsWithKey(t, &served, opKey)
+	defer srv.Close()
+
+	outputs := map[string][]byte{
+		"my-backup-signing-key":  outputValue(pdKey),
+		"my-backup-operator-key": outputValue(opKey),
+		"my-backup-service-url":  outputValue(srv.URL),
+	}
+	if got := discoverComponentPrefixes(outputs); len(got) != 1 || got[0] != "my-backup" {
+		t.Fatalf("prefixes = %v, want [my-backup]", got)
+	}
+	runCleanup(t, outputs)
+	if served.Load() != 1 {
+		t.Fatalf("tenants list served=%d, want 1 (operator token must be signed with the operator key)", served.Load())
 	}
 }

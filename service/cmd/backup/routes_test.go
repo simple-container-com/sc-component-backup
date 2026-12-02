@@ -57,7 +57,7 @@ func mintHS(t *testing.T, key, op string) string {
 func routesRouter(t *testing.T) chi.Router {
 	t.Helper()
 	r := chi.NewRouter()
-	mountAPI(r, []byte(routesTestKey), stubHandlers(t))
+	mountAPI(r, api.SigningKeys{Tenant: []byte(routesTestKey)}, stubHandlers(t))
 	return r
 }
 

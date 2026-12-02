@@ -502,7 +502,7 @@ func cloudRunDefaults() map[string]any {
 	}
 }
 
-var provisionOnlyFields = []string{"operatorPassword", "schedulerToken", "migrationToken", "notifyToken", "notify"}
+var provisionOnlyFields = []string{"operatorPassword", "schedulerToken", "migrationToken", "notifyToken", "notify", "operatorSigningKey"}
 
 func (p *backupPlugin) Schema(_ context.Context, _ *scpluginv1.SchemaRequest) (*scpluginv1.SchemaResponse, error) {
 	return &scpluginv1.SchemaResponse{
@@ -635,6 +635,9 @@ func (p *backupPlugin) Schema(_ context.Context, _ *scpluginv1.SchemaRequest) (*
 				// var is non-empty — dropping the key from server.yaml
 				// (not just rotating it) tears the route down.
 				"migrationToken",
+				// Signs operator/scheduler/worker tokens; see
+				// ComponentSecretEnvMap.
+				"operatorSigningKey",
 				// Which consumer environments may register as tenants.
 				// Empty/absent allows all — the pre-filter behaviour.
 				"tenantEnvironments",
@@ -686,6 +689,9 @@ func (p *backupPlugin) Schema(_ context.Context, _ *scpluginv1.SchemaRequest) (*
 				// publisher holding it could decrypt every stored
 				// Telegram token and mint a token for any tenant.
 				"notifyToken": "NOTIFY_TOKEN",
+				// Verifies operator/scheduler/worker tokens instead of
+				// signingKey, which every consumer holds. Provision-only.
+				"operatorSigningKey": "SERVICE_OPERATOR_JWT_SECRET",
 			}},
 		},
 
@@ -744,6 +750,11 @@ func (p *backupPlugin) Provision(stdctx context.Context, req *scpluginv1.Provisi
 			resName := req.GetResourceName()
 			if sk, ok := raw["signingKey"].(string); ok && sk != "" {
 				rctx.Pulumi.Export(resName+"-signing-key", sdk.ToSecret(sdk.String(sk)))
+			}
+			// Not "-operator-signing-key": PreDestroy discovers components
+			// by the "-signing-key" suffix.
+			if opk, _ := raw["operatorSigningKey"].(string); opk != "" {
+				rctx.Pulumi.Export(resName+"-operator-key", sdk.ToSecret(sdk.String(opk)))
 			}
 		}
 	}

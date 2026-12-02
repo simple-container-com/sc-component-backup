@@ -66,7 +66,7 @@ func opFor(method, route string) string {
 // token/secret fields, answers without the credential.
 func TestMountAPI_NoCredentialInAnyJSONResponse(t *testing.T) {
 	r := chi.NewRouter()
-	mountAPI(r, []byte(routesTestKey), leakyHandlers(t))
+	mountAPI(r, api.SigningKeys{Tenant: []byte(routesTestKey)}, leakyHandlers(t))
 	routes := 0
 	err := chi.Walk(r, func(method, route string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
 		routes++
@@ -110,7 +110,7 @@ func TestTenantsList_RealHandlerRedacts(t *testing.T) {
 	h := stubHandlers(t)
 	h.TenantsList = api.TenantsList(store)
 	r := chi.NewRouter()
-	mountAPI(r, []byte(routesTestKey), h)
+	mountAPI(r, api.SigningKeys{Tenant: []byte(routesTestKey)}, h)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/tenants", nil)
 	req.Header.Set("Authorization", "Bearer "+mintHS(t, routesTestKey, api.OpOperator))

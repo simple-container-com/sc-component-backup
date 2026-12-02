@@ -54,6 +54,12 @@ type BackupConfig struct {
 	// Required.
 	SigningKey string `json:"signingKey" yaml:"signingKey"`
 
+	// OperatorSigningKey is an optional `${secret:...}` reference to a
+	// 32+-byte HS256 key, different from SigningKey. When set, the service
+	// accepts privileged tokens (operator sessions, scheduler, worker callbacks) only when signed with it, so a
+	// consumer holding SigningKey cannot mint them. Provision-only.
+	OperatorSigningKey string `json:"operatorSigningKey,omitempty" yaml:"operatorSigningKey,omitempty"`
+
 	// Env is an optional map of plain env vars to inject into the
 	// deployed container (merged with the template's own env; plugin
 	// values win on key collisions). Per the §P1 component_allowed_overrides
@@ -352,6 +358,9 @@ func (c *BackupConfig) Validate() error {
 	}
 	if c.SigningKey == "" {
 		return errors.Errorf("`signingKey` is required for %q (${secret:...} reference to a 32+-byte HS256 key)", ResourceType)
+	}
+	if c.OperatorSigningKey != "" && c.OperatorSigningKey == c.SigningKey {
+		return errors.Errorf("`operatorSigningKey` must differ from `signingKey` for %q", ResourceType)
 	}
 	// If any configured Database is mongodb, atlasAdmin must be supplied —
 	// without it ComputeProcess can't mint a scoped user on the fly.

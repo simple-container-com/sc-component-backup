@@ -7,7 +7,9 @@
 // consumer that `uses: [my-backup]`.
 //
 //   - Reads env: SERVICE_JWT_SECRET (HS256, 32+ bytes, operator-set via
-//     the plugin's config.signingKey), BACKUP_OPERATOR_PASSWORD (SPA login,
+//     the plugin's config.signingKey), SERVICE_OPERATOR_JWT_SECRET (optional
+//     key for operator/scheduler/worker tokens, config.operatorSigningKey),
+//     BACKUP_OPERATOR_PASSWORD (SPA login,
 //     operator-set via config.operatorPassword), ADMIN_MIGRATION_TOKEN
 //     (bearer for the one-shot /admin/migrate-mongo-to-goembedb endpoint,
 //     operator-set via config.migrationToken; empty = route not mounted),
@@ -176,6 +178,25 @@ func main() {
 			os.Exit(2)
 		}
 	}
+	var operatorJWTSecret string
+	{
+		resolveCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		resolved, err := resolveAWSSecretARN(resolveCtx, "SERVICE_OPERATOR_JWT_SECRET", os.Getenv("SERVICE_OPERATOR_JWT_SECRET"))
+		cancel()
+		if err != nil {
+			slog.Error("failed to resolve SERVICE_OPERATOR_JWT_SECRET from SecretsManager", "err", err)
+			os.Exit(2)
+		}
+		operatorJWTSecret = resolved
+	}
+	keys, err := api.NewSigningKeys(jwtSecret, operatorJWTSecret)
+	if err != nil {
+		slog.Error("invalid operator signing key", "err", err)
+		os.Exit(2)
+	}
+	if keys.Operator == nil {
+		slog.Warn("SERVICE_OPERATOR_JWT_SECRET unset: operator, scheduler and other privileged tokens verify against SERVICE_JWT_SECRET, which every consumer holds; set config.operatorSigningKey")
+	}
 	port := envOr("PORT", "8080")
 
 	slog.Info("starting sc-component-backup",
@@ -330,7 +351,7 @@ func main() {
 
 	// Slice 1e.2 — SPA-facing handlers. Every handler reaches its
 	// narrow store through the meta.Store's accessors (slice 1e.4b).
-	sessionCfg := api.NewSessionConfigFromEnv([]byte(jwtSecret))
+	sessionCfg := api.NewSessionConfigFromEnv(keys.ForOp(api.OpOperator))
 	// So the SPA header + a post-deploy smoke can confirm WHICH build
 	// is serving. The same value /healthz below publishes; this wire
 	// is latent to handler tests (every internal/api test builds its
@@ -403,11 +424,11 @@ func main() {
 		Sch:          sch,
 		Tenants:      metaStore.Tenants(),
 		Runs:         metaStore.Runs(),
-		MintWorker:   api.MintWorkerJWT([]byte(jwtSecret)),
+		MintWorker:   api.MintWorkerJWT(keys.ForOp(api.OpWorker)),
 		AgentURL:     strings.TrimRight(os.Getenv("BACKUP_AGENT_URL"), "/"),
 		PathTemplate: "", // scheduler default; shared string
 	}
-	mountAPI(router, []byte(jwtSecret), apiHandlers{
+	mountAPI(router, keys, apiHandlers{
 		Register:      api.TenantsRegister(metaStore.Tenants()),
 		TenantsList:   api.TenantsList(metaStore.Tenants()),
 		TenantsDelete: api.TenantsDelete(api.TenantsDeleteConfig{Tenants: metaStore.Tenants(), Runs: metaStore.Runs(), Archive: archiveStore}),

@@ -97,14 +97,19 @@ func TestProcess_RegistersWithoutProvisionOnlyFields(t *testing.T) {
 		t.Fatalf("registered %s (err %v)", stripped, err)
 	}
 
-	full, _, _ := runConsumerProcess(t, map[string]any{
+	full, fullBearer, _ := runConsumerProcess(t, map[string]any{
 		"signingKey":       provisionOnlyTestKey,
 		"operatorPassword": "op-pass",
 		"schedulerToken":   "sched-token",
 		"migrationToken":   "mig-token",
 		"notify":           map[string]any{"url": "https://notify.example.com"},
 		"notifyToken":      "notify-token",
+		// Must not be read: a token signed with it would be refused.
+		"operatorSigningKey": "operator-signing-key",
 	})
+	if _, err := jwt.Parse(fullBearer, keyFn, jwt.WithValidMethods([]string{"HS256"})); err != nil {
+		t.Errorf("register token not signed with signingKey when operatorSigningKey is present: %v", err)
+	}
 	if full != stripped {
 		t.Errorf("provision-only keys changed what ComputeProcess registers:\n without: %s\n with:    %s", stripped, full)
 	}

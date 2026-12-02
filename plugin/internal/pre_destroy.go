@@ -131,7 +131,12 @@ func cleanupOneComponent(ctx context.Context, publisher *scPlugin.Publisher, res
 	}
 
 	// GET /api/v1/tenants is operator-only; a register token gets 403.
-	token, err := mintJWTWithOp(signingKey, "operator", "pre-destroy-cleanup", jwtLifetime)
+	// The service verifies op=operator against operatorSigningKey when set.
+	operatorKey := readStackOutputString(outputs, resName+"-operator-key")
+	if operatorKey == "" {
+		operatorKey = signingKey
+	}
+	token, err := mintJWTWithOp(operatorKey, "operator", "pre-destroy-cleanup", jwtLifetime)
 	if err != nil {
 		publisher.Warn("pre-destroy", fmt.Sprintf("component %q: mint JWT: %v — swallowed", resName, err))
 		return
