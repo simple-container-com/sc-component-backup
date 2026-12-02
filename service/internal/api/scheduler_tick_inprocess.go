@@ -61,6 +61,9 @@ func inProcessTick(w http.ResponseWriter, r *http.Request, cfg SchedulerTickConf
 	start := cfg.Now()
 
 	for _, t := range tenants {
+		if t.SoftDeleted {
+			continue
+		}
 		if !force {
 			due, why := tenantIsDue(ctx, cfg.Runs, t.StackName, resolveIntervalMinutes(ctx, cfg.Projects, t), start)
 			if !due {

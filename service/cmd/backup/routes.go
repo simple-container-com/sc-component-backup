@@ -63,12 +63,14 @@ func mountAPI(router chi.Router, keys api.SigningKeys, h apiHandlers) {
 		r.With(api.RequireOp(api.OpRegister)).Post("/api/v1/tenants/register", h.Register.ServeHTTP)
 		r.With(api.RequireOp(api.OpScheduler, api.OpOperator)).Post("/api/v1/scheduler/tick", h.SchedulerTick.ServeHTTP)
 		r.With(api.RequireOp(api.OpWorker)).Post("/api/v1/internal/runs/{id}/complete", h.RunComplete.ServeHTTP)
+		// Operator hard delete, or a consumer's own deregistration; see
+		// api.TenantsDeleteByOp.
+		r.With(api.RequireOp(api.OpOperator, api.OpDeregister)).Delete("/api/v1/tenants/{name}", h.TenantsDelete.ServeHTTP)
 
 		r.Group(func(r chi.Router) {
 			r.Use(api.RequireOp(api.OpOperator))
 
 			r.Get("/api/v1/tenants", h.TenantsList.ServeHTTP)
-			r.Delete("/api/v1/tenants/{name}", h.TenantsDelete.ServeHTTP)
 			r.Get("/api/v1/backups", h.BackupsList.ServeHTTP)
 			r.Post("/api/v1/tenants/{stack}/backup-now", h.BackupNow.ServeHTTP)
 			r.Post("/api/v1/tenants/{stack}/restore", h.Restore.ServeHTTP)

@@ -27,7 +27,7 @@ func TestSchema_ComponentProvisionOnlyFields(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("provision-only fields = %v, want %v", got, want)
 	}
-	for _, k := range []string{"signingKey", "databases", "atlasAdmin", "cloudSqlInstances", "cloudSqlPrivateIp", "tenantEnvironments"} {
+	for _, k := range []string{"signingKey", "databases", "atlasAdmin", "cloudSqlInstances", "cloudSqlPrivateIp", "tenantEnvironments", "deregisterOnDestroy"} {
 		if slices.Contains(got, k) {
 			t.Errorf("%s is read by ComputeProcess and must never be provision-only", k)
 		}

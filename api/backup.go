@@ -60,6 +60,11 @@ type BackupConfig struct {
 	// consumer holding SigningKey cannot mint them. Provision-only.
 	OperatorSigningKey string `json:"operatorSigningKey,omitempty" yaml:"operatorSigningKey,omitempty"`
 
+	// DeregisterOnDestroy, when false, keeps a consumer's tenant after its
+	// stack is destroyed. Default true. Deregistering stops its backups and
+	// drops its DB credentials; archives are kept.
+	DeregisterOnDestroy *bool `json:"deregisterOnDestroy,omitempty" yaml:"deregisterOnDestroy,omitempty"`
+
 	// Env is an optional map of plain env vars to inject into the
 	// deployed container (merged with the template's own env; plugin
 	// values win on key collisions). Per the §P1 component_allowed_overrides

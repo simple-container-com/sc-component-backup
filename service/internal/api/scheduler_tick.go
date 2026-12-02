@@ -229,6 +229,9 @@ func NewSchedulerTickHandler(cfg SchedulerTickConfig) http.Handler {
 		now := cfg.Now()
 		skipped := []map[string]string{}
 		for _, t := range tenants {
+			if t.SoftDeleted {
+				continue
+			}
 			if !force {
 				due, why := tenantIsDue(ctx, cfg.Runs, t.StackName, resolveIntervalMinutes(ctx, cfg.Projects, t), now)
 				if !due {

@@ -79,6 +79,7 @@ var allowedOps = map[string][]string{
 	"POST /api/v1/tenants/register":            {api.OpRegister},
 	"POST /api/v1/scheduler/tick":              {api.OpScheduler, api.OpOperator},
 	"POST /api/v1/internal/runs/{id}/complete": {api.OpWorker},
+	"DELETE /api/v1/tenants/{name}":            {api.OpOperator, api.OpDeregister},
 }
 
 // TestMountAPI_EveryRouteChecksOp walks the real route table: each token
@@ -87,7 +88,7 @@ var allowedOps = map[string][]string{
 // single admin or internal route.
 func TestMountAPI_EveryRouteChecksOp(t *testing.T) {
 	r := routesRouter(t)
-	ops := []string{api.OpOperator, api.OpRegister, api.OpScheduler, api.OpWorker, "event", ""}
+	ops := []string{api.OpOperator, api.OpRegister, api.OpDeregister, api.OpScheduler, api.OpWorker, "event", ""}
 	routes := 0
 	err := chi.Walk(r, func(method, route string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
 		routes++

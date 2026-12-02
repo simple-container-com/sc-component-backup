@@ -428,10 +428,15 @@ func main() {
 		AgentURL:     strings.TrimRight(os.Getenv("BACKUP_AGENT_URL"), "/"),
 		PathTemplate: "", // scheduler default; shared string
 	}
+	// An operator hard-deletes a tenant; a consumer deregisters itself.
+	tenantsDelete := api.TenantsDeleteByOp(
+		api.TenantsDelete(api.TenantsDeleteConfig{Tenants: metaStore.Tenants(), Runs: metaStore.Runs(), Archive: archiveStore}),
+		api.TenantDeregister(metaStore.Tenants()),
+	)
 	mountAPI(router, keys, apiHandlers{
 		Register:      api.TenantsRegister(metaStore.Tenants()),
 		TenantsList:   api.TenantsList(metaStore.Tenants()),
-		TenantsDelete: api.TenantsDelete(api.TenantsDeleteConfig{Tenants: metaStore.Tenants(), Runs: metaStore.Runs(), Archive: archiveStore}),
+		TenantsDelete: tenantsDelete,
 		BackupsList:   api.NewBackupsListHandler(metaStore.Runs()),
 		// Run Now: ECS Fargate on Lambda, in-process on Cloud Run and
 		// long-lived hosts (see api.DispatchModeFromEnv).
