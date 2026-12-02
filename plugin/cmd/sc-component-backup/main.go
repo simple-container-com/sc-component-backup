@@ -502,6 +502,8 @@ func cloudRunDefaults() map[string]any {
 	}
 }
 
+var provisionOnlyFields = []string{"operatorPassword", "schedulerToken", "migrationToken", "notifyToken", "notify"}
+
 func (p *backupPlugin) Schema(_ context.Context, _ *scpluginv1.SchemaRequest) (*scpluginv1.SchemaResponse, error) {
 	return &scpluginv1.SchemaResponse{
 		PluginVersion:         "sc-component-backup-" + version,
@@ -685,6 +687,14 @@ func (p *backupPlugin) Schema(_ context.Context, _ *scpluginv1.SchemaRequest) (*
 				// Telegram token and mint a token for any tenant.
 				"notifyToken": "NOTIFY_TOKEN",
 			}},
+		},
+
+		// Read only by PreProvision and the dispatched service, never by
+		// ComputeProcess: core strips them from a consumer's view, so a
+		// consumer's secret scope need not hold them. `notify` may be a
+		// `${secret:…}` URL and is validated in PreProvision only.
+		ComponentProvisionOnlyFields: map[string]*scpluginv1.StringList{
+			backupApi.ResourceType: {Values: provisionOnlyFields},
 		},
 	}, nil
 }
