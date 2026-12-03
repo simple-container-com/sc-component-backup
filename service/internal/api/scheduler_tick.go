@@ -19,6 +19,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -257,6 +258,14 @@ func NewSchedulerTickHandler(cfg SchedulerTickConfig) http.Handler {
 					PathTemplate: cfg.PathTemplate,
 					EcsFactory:   cfg.EcsFactory,
 				}, fcfg, t, res, "schedule")
+				if errors.Is(derr, errRunInFlight) {
+					// Lost a race with an overlapping tick or a run the
+					// due-check could not see: not a failure, not fired.
+					skipped = append(skipped, map[string]string{
+						"tenantStack": t.StackName, "resource": res.Name, "reason": derr.Error(),
+					})
+					continue
+				}
 				ft := firedTask{TenantStack: t.StackName, Resource: res.Name, TaskArn: taskArn}
 				if derr != nil {
 					ft.Error = derr.Error()
