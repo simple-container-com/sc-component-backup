@@ -57,6 +57,7 @@ import (
 	"github.com/simple-container-com/sc-component-backup/service/internal/backup/driver"
 	"github.com/simple-container-com/sc-component-backup/service/internal/backup/meta"
 	"github.com/simple-container-com/sc-component-backup/service/internal/backup/notify"
+	"github.com/simple-container-com/sc-component-backup/service/internal/backup/prune"
 	"github.com/simple-container-com/sc-component-backup/service/internal/backup/scheduler"
 	"github.com/simple-container-com/sc-component-backup/service/internal/goembedbadmin"
 	"github.com/simple-container-com/sc-component-backup/service/internal/ui"
@@ -372,6 +373,12 @@ func main() {
 	cancelCfg := &api.CancelConfig{Runs: metaStore.Runs()}
 	statsCfg := &api.StatsConfig{Snapshots: metaStore.Snapshots(), Runs: metaStore.Runs()}
 	downloadCfg := &api.DownloadConfig{Archive: archiveStore}
+	pruner := &prune.Pruner{Runs: metaStore.Runs(), Projects: metaStore.Projects(), Archive: archiveStore}
+	pruneCfg := &api.PruneConfig{Pruner: pruner}
+	pruneMode := prune.ParseMode(os.Getenv("BACKUP_RETENTION_MODE"))
+	// In-process dumps (Cloud Run, vm) complete inside RunOnce, not via
+	// the worker callback, so retention hangs off the scheduler there.
+	sch.OnSuccess(func(ctx context.Context, tenantStack string) { pruner.Auto(ctx, pruneMode, tenantStack, logger) })
 	archivesCfg := &api.ArchivesConfig{
 		Tenants:         metaStore.Tenants(),
 		Runs:            metaStore.Runs(),
@@ -443,7 +450,9 @@ func main() {
 		BackupNow: api.NewBackupNowHandler(backupNowCfg),
 		// The Fargate worker's completion callback, op=worker with the
 		// run id as subject.
-		RunComplete:   api.InternalRunComplete(api.InternalRunCompleteConfig{Runs: metaStore.Runs()}),
+		RunComplete: api.InternalRunComplete(api.InternalRunCompleteConfig{
+			Runs: metaStore.Runs(), Pruner: pruner, PruneMode: pruneMode,
+		}),
 		Restore:       api.NewRestoreHandler(sch, metaStore.Runs()),
 		RestoreStatus: api.NewRestoreStatusHandler(metaStore.Runs()),
 		// Scheduler tick: EventBridge (Lambda) or Cloud Scheduler (Cloud
@@ -476,6 +485,7 @@ func main() {
 		TestConnection:  http.HandlerFunc(testConnCfg.TestConnection),
 		Cancel:          http.HandlerFunc(cancelCfg.Cancel),
 		Archives:        http.HandlerFunc(archivesCfg.Archives),
+		Prune:           http.HandlerFunc(pruneCfg.Prune),
 		Download:        http.HandlerFunc(downloadCfg.Download),
 		DismissOne:      http.HandlerFunc(alertsCfg.DismissOne),
 		DismissAll:      http.HandlerFunc(alertsCfg.DismissAll),

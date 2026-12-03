@@ -12,6 +12,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/simple-container-com/sc-component-backup/service/internal/backup/project"
+	"github.com/simple-container-com/sc-component-backup/service/internal/backup/retention"
 	"github.com/simple-container-com/sc-component-backup/service/internal/backup/scheduler"
 	"github.com/simple-container-com/sc-component-backup/service/internal/tenant"
 )
@@ -52,6 +53,7 @@ type ProjectConfigJSON struct {
 }
 
 type RetentionJSON struct {
+	Days    int `json:"days"`
 	Last    int `json:"last"`
 	Daily   int `json:"daily"`
 	Weekly  int `json:"weekly"`
@@ -127,6 +129,10 @@ func (c *ProjectsConfig) CreateProject(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "config.engine is required", "field": "engine"})
 		return
 	}
+	if msg := validateRetention(body.Config.Retention); msg != "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": msg, "field": "retention"})
+		return
+	}
 	cfg := body.Config.toConfig()
 	cfg.SecretURI = body.URI
 	created, err := c.Projects.Create(r.Context(), cfg)
@@ -159,6 +165,10 @@ func (c *ProjectsConfig) UpdateProject(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.Revision == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "revision is required", "field": "revision"})
+		return
+	}
+	if msg := validateRetention(body.Config.Retention); msg != "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": msg, "field": "retention"})
 		return
 	}
 	cfg := body.Config.toConfig()
@@ -257,6 +267,7 @@ type projectConfigBody struct {
 }
 
 type projectRetentionBody struct {
+	Days    int `json:"days"`
 	Last    int `json:"last"`
 	Daily   int `json:"daily"`
 	Weekly  int `json:"weekly"`
@@ -270,7 +281,7 @@ func (b projectConfigBody) toConfig() project.Config {
 		Databases:         b.Databases,
 		Interval:          b.Interval,
 		Timeout:           b.Timeout,
-		Retention:         project.Retention(b.Retention),
+		Retention:         defaultedRetention(b.Retention),
 		Retries:           b.Retries,
 		ShrinkWarnPercent: b.ShrinkWarnPercent,
 		DumpArgs:          b.DumpArgs,
@@ -335,7 +346,7 @@ func mergedResponse(rec tenant.Record, hasTenant bool, cfg project.Config, hasPr
 			// configuration.
 			Interval:          project.DefaultInterval,
 			Timeout:           "1h",
-			Retention:         RetentionJSON{Last: 7},
+			Retention:         RetentionJSON{Days: 7},
 			Retries:           1,
 			ShrinkWarnPercent: 50,
 			DumpArgs:          []string{},
@@ -424,4 +435,31 @@ func parseLimit(raw string, def int) int {
 		return def
 	}
 	return n
+}
+
+// maxRetentionCount bounds every retention field (days, archives, weeks,
+// months). Matches the SPA's own limit.
+const maxRetentionCount = 10000
+
+// validateRetention rejects out-of-range values. An all-zero policy is
+// not an error: it is what a client that omits `retention` sends, and
+// toConfig stores the fleet default for it (see defaultedRetention).
+func validateRetention(r projectRetentionBody) string {
+	for name, n := range map[string]int{"days": r.Days, "last": r.Last, "daily": r.Daily, "weekly": r.Weekly, "monthly": r.Monthly} {
+		if n < 0 || n > maxRetentionCount {
+			return "retention." + name + " must be between 0 and 10000"
+		}
+	}
+	return ""
+}
+
+// defaultedRetention maps an all-zero policy to the fleet default, so
+// the stored config is always one the pruner can honour (an all-zero
+// policy would keep only the newest archive).
+func defaultedRetention(b projectRetentionBody) project.Retention {
+	r := project.Retention(b)
+	if (retention.Retention{Days: r.Days, Last: r.Last, Daily: r.Daily, Weekly: r.Weekly, Monthly: r.Monthly}).IsZero() {
+		r.Days = retention.Default().Days
+	}
+	return r
 }

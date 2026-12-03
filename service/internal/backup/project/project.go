@@ -66,6 +66,7 @@ type Config struct {
 // Retention mirrors the SPA's Retention shape + our own
 // backup/retention.Retention JSON tags.
 type Retention struct {
+	Days    int `bson:"days" json:"days"`
 	Last    int `bson:"last" json:"last"`
 	Daily   int `bson:"daily" json:"daily"`
 	Weekly  int `bson:"weekly" json:"weekly"`

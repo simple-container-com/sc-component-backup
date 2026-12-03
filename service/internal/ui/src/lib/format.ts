@@ -168,22 +168,27 @@ export function humanInterval(text: string): string {
 
 export function retentionSummary(r: Retention): string {
   const parts: string[] = [];
+  if (r.days > 0) parts.push(`every archive from the last ${r.days} ${plural(r.days, ["day", "days"])}`);
   if (r.last > 0) parts.push(`the last ${r.last} ${plural(r.last, ["archive", "archives"])}`);
   if (r.daily > 0) parts.push(`one a day for ${r.daily} ${plural(r.daily, ["day", "days"])}`);
   if (r.weekly > 0) parts.push(`one a week for ${r.weekly} ${plural(r.weekly, ["week", "weeks"])}`);
   if (r.monthly > 0) parts.push(`one a month for ${r.monthly} ${plural(r.monthly, ["month", "months"])}`);
   if (!parts.length) return "Nothing is kept — set at least one rule.";
+  const bounded = r.days === 0;
   const max = r.last + r.daily + r.weekly + r.monthly;
   const head = parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}` : parts[0];
   const span =
-    r.monthly > 0 ? `${r.monthly} ${plural(r.monthly, ["month", "months"])}`
+    r.days > 0 && r.monthly === 0 && r.weekly === 0 ? `${r.days} ${plural(r.days, ["day", "days"])}`
+    : r.monthly > 0 ? `${r.monthly} ${plural(r.monthly, ["month", "months"])}`
     : r.weekly > 0 ? `${r.weekly} ${plural(r.weekly, ["week", "weeks"])}`
     : r.daily > 0 ? `${r.daily} ${plural(r.daily, ["day", "days"])}`
     : null;
-  return `Keeps ${head} — at most ${max} ${plural(max, ["archive", "archives"])} per database${span ? `, reaching ${span} back` : ""}.`;
+  const count = bounded ? ` — at most ${max} ${plural(max, ["archive", "archives"])} per database` : "";
+  return `Keeps ${head}${count}${span ? `, reaching ${span} back` : ""}.`;
 }
 
 export const KEPT_BY_LABEL: Record<keyof Retention, string> = {
+  days: "in window",
   last: "recent",
   daily: "daily",
   weekly: "weekly",
@@ -193,6 +198,7 @@ export const KEPT_BY_LABEL: Record<keyof Retention, string> = {
 export function keptByExplanation(rule: keyof Retention, r?: Retention): string {
   const n = r?.[rule];
   switch (rule) {
+    case "days": return n != null ? `Within the last ${n} ${plural(n, ["day", "days"])}` : "Within the retention window";
     case "last": return n != null ? `One of the last ${n} ${plural(n, ["archive", "archives"])}` : "One of the most recent archives";
     case "daily": return n != null ? `The day's archive — kept for ${n} ${plural(n, ["day", "days"])}` : "The day's archive";
     case "weekly": return n != null ? `The week's archive — kept for ${n} ${plural(n, ["week", "weeks"])}` : "The week's archive";

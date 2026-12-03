@@ -43,6 +43,15 @@ type BackupNowConfig struct {
 	// PathTemplate mirrors scheduler.Config.PathTemplate so Fargate
 	// runs land at the same S3 key shape as in-process runs.
 	PathTemplate string
+	// Now is injected for tests; nil means time.Now.
+	Now func() time.Time
+}
+
+func (c BackupNowConfig) nowUTC() time.Time {
+	if c.Now != nil {
+		return c.Now().UTC()
+	}
+	return time.Now().UTC()
 }
 
 // NewBackupNowHandler serves `POST /api/v1/tenants/{stack}/backup-now`.
@@ -192,7 +201,7 @@ func dispatchViaFargate(ctx context.Context, cfg BackupNowConfig, fcfg *FargateD
 	// ticks can overlap; Run Now stays unconditional because an operator
 	// pressing the button means it.
 	if trigger == "schedule" {
-		if r, ok := inFlightRun(ctx, cfg.Runs, t.StackName, resource.Name, time.Now().UTC()); ok {
+		if r, ok := inFlightRun(ctx, cfg.Runs, t.StackName, resource.Name, cfg.nowUTC()); ok {
 			return backup.BackupRun{}, "", fmt.Errorf("%w (run %s)", errRunInFlight, r.ID)
 		}
 	}

@@ -45,9 +45,12 @@ var Suffixes = []string{
 // Retention is the set of rules; an archive survives iff ANY rule keeps
 // it. The newest archive always survives (see KeepReasons).
 //
-// Zero values disable the corresponding rule. Default Last=7 matches the
-// Python reference.
+// Zero values disable the corresponding rule. The fleet default is a
+// 7-day window (see Default).
 type Retention struct {
+	// Days keeps EVERY archive younger than N days — a time window, not
+	// a count. With a 4h interval, Days=7 keeps about 42 archives.
+	Days int `json:"days" yaml:"days"`
 	// Last keeps the N most recent archives regardless of date buckets.
 	Last int `json:"last" yaml:"last"`
 	// Daily keeps the newest archive of each of the last N days that
@@ -59,10 +62,25 @@ type Retention struct {
 	Monthly int `json:"monthly" yaml:"monthly"`
 }
 
-// Default returns a sensible starting Retention — same shape as the
-// Python reference's defaults (7 last, no date buckets).
+// Default returns the fleet retention: a 7-day window. It was "keep the
+// last 7 archives", which at a 4h interval is 28 hours, not the week
+// operators expected.
 func Default() Retention {
-	return Retention{Last: 7}
+	return Retention{Days: 7}
+}
+
+// IsZero reports whether every rule is disabled. Such a policy keeps
+// only the newest archive, so anything that DELETES on the strength of
+// a policy must refuse it rather than treat it as "keep one".
+func (r Retention) IsZero() bool {
+	return r.Last <= 0 && r.Days <= 0 && r.Daily <= 0 && r.Weekly <= 0 && r.Monthly <= 0
+}
+
+// Entry is one archive to judge. A zero TS marks an archive whose age
+// is unknown; it is always kept ("foreign").
+type Entry struct {
+	Key string
+	TS  time.Time
 }
 
 // Enc percent-encodes a database name so any value becomes one safe path
@@ -137,6 +155,7 @@ func FormatTS(t time.Time) string {
 // Rules, evaluated in this order:
 //
 //   - "last"    — the N most recent dated archives (N = r.Last).
+//   - "days"    — every archive younger than r.Days days.
 //   - "newest"  — the single newest archive, if "last" didn't already
 //     catch it (i.e. r.Last == 0). Guarantees at least one survivor.
 //   - "daily"   — the newest archive of each of the N most recent
@@ -163,16 +182,28 @@ func FormatTS(t time.Time) string {
 //     52 or 53 of the previous year buckets with the previous
 //     December. The (year, week) tuple handles the year-boundary case.
 func KeepReasons(keys []string, r Retention) map[string][]string {
+	entries := make([]Entry, 0, len(keys))
+	for _, k := range keys {
+		t, _ := ParseTS(k)
+		entries = append(entries, Entry{Key: k, TS: t})
+	}
+	return Evaluate(entries, r, time.Now())
+}
+
+// Evaluate is KeepReasons over archives whose age the caller already
+// knows (e.g. a run row's FinishedAt), so retention does not depend on
+// the S3 key encoding the timestamp. `now` anchors the Days window.
+func Evaluate(entries []Entry, r Retention, now time.Time) map[string][]string {
 	type dated struct {
 		key string
 		t   time.Time
 	}
-	ds := make([]dated, 0, len(keys))
-	reasons := make(map[string][]string, len(keys))
-	for _, k := range keys {
-		reasons[k] = nil
-		if t, ok := ParseTS(k); ok {
-			ds = append(ds, dated{k, t})
+	ds := make([]dated, 0, len(entries))
+	reasons := make(map[string][]string, len(entries))
+	for _, e := range entries {
+		reasons[e.Key] = nil
+		if !e.TS.IsZero() {
+			ds = append(ds, dated{e.Key, e.TS.UTC()})
 		}
 	}
 	// Sort newest-first.
@@ -182,6 +213,15 @@ func KeepReasons(keys []string, r Retention) map[string][]string {
 	for i, d := range ds {
 		if i < r.Last {
 			reasons[d.key] = append(reasons[d.key], "last")
+		}
+	}
+	// "days" rule — everything inside the window.
+	if r.Days > 0 {
+		cutoff := now.Add(-time.Duration(r.Days) * 24 * time.Hour)
+		for _, d := range ds {
+			if !d.t.Before(cutoff) {
+				reasons[d.key] = append(reasons[d.key], "days")
+			}
 		}
 	}
 	// "newest" — the newest one always survives if nothing else caught it.
@@ -226,10 +266,10 @@ func KeepReasons(keys []string, r Retention) map[string][]string {
 		}
 	}
 
-	// "foreign" — anything we couldn't parse.
-	for _, k := range keys {
-		if _, ok := ParseTS(k); !ok {
-			reasons[k] = append(reasons[k], "foreign")
+	// "foreign" — anything whose age we don't know.
+	for _, e := range entries {
+		if e.TS.IsZero() {
+			reasons[e.Key] = append(reasons[e.Key], "foreign")
 		}
 	}
 	return reasons

@@ -38,6 +38,7 @@ type apiHandlers struct {
 	TestConnection  http.Handler
 	Cancel          http.Handler
 	Archives        http.Handler
+	Prune           http.Handler
 	Download        http.Handler
 	DismissOne      http.Handler
 	DismissAll      http.Handler
@@ -90,6 +91,7 @@ func mountAPI(router chi.Router, keys api.SigningKeys, h apiHandlers) {
 			r.Post("/api/v1/test-connection", h.TestConnection.ServeHTTP)
 			r.Post("/api/v1/projects/{name}/cancel", h.Cancel.ServeHTTP)
 			r.Get("/api/v1/projects/{name}/archives", h.Archives.ServeHTTP)
+			r.Post("/api/v1/projects/{name}/prune", h.Prune.ServeHTTP)
 			r.Get("/api/v1/download", h.Download.ServeHTTP)
 			r.Post("/api/v1/alerts/{id}/dismiss", h.DismissOne.ServeHTTP)
 			r.Post("/api/v1/alerts/dismiss-all", h.DismissAll.ServeHTTP)

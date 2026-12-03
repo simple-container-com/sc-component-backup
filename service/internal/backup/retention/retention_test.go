@@ -347,3 +347,40 @@ func TestKeepReasons_Deterministic(t *testing.T) {
 	sort.Strings(keptList)
 	_ = keptList // alphabetical order check isn't meaningful; just ensure sort compiles
 }
+
+func TestEvaluate_DaysWindow(t *testing.T) {
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	es := []Entry{
+		{"new", now.Add(-time.Hour)},
+		{"edge", now.Add(-6*24*time.Hour - 23*time.Hour)},
+		{"old", now.Add(-8 * 24 * time.Hour)},
+		{"unknown", time.Time{}},
+	}
+	got := Evaluate(es, Retention{Days: 7}, now)
+	if len(got["new"]) == 0 || len(got["edge"]) == 0 {
+		t.Errorf("in-window archives must be kept: %v", got)
+	}
+	if len(got["old"]) != 0 {
+		t.Errorf("out-of-window archive must be a delete candidate: %v", got["old"])
+	}
+	if len(got["unknown"]) == 0 {
+		t.Error("an archive of unknown age is always kept")
+	}
+}
+
+func TestEvaluate_NewestSurvivesEmptyWindow(t *testing.T) {
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	got := Evaluate([]Entry{{"a", now.Add(-30 * 24 * time.Hour)}, {"b", now.Add(-31 * 24 * time.Hour)}}, Retention{Days: 7}, now)
+	if len(got["a"]) == 0 || len(got["b"]) != 0 {
+		t.Errorf("newest must survive, older must not: %v", got)
+	}
+}
+
+func TestDefault_IsSevenDayWindow(t *testing.T) {
+	if d := Default(); d.Days != 7 || d.Last != 0 || d.IsZero() {
+		t.Errorf("Default()=%+v", d)
+	}
+	if !(Retention{}).IsZero() || (Retention{Days: 1}).IsZero() {
+		t.Error("IsZero wrong")
+	}
+}

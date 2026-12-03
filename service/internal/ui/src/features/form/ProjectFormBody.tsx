@@ -46,7 +46,7 @@ export function ProjectFormBody({
         />
       </Section>
 
-      <Section id="sec-retention" title="Retention" description="How many archives to keep per database. The rest are deleted after a successful run.">
+      <Section id="sec-retention" title="Retention" description="How long to keep archives, per database. Keep for N days holds every archive from the last N days; the other rules add more. Anything no rule keeps is deleted after a successful run.">
         <RetentionEditor v={v} set={(r) => set("retention", r)} errors={errors} />
       </Section>
 
