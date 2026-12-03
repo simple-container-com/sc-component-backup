@@ -144,6 +144,8 @@ export interface Overview {
 }
 
 export interface Retention {
+  /** Keep every archive younger than this many days. */
+  days: number;
   last: number;
   daily: number;
   weekly: number;

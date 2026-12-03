@@ -10,11 +10,13 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
 	"github.com/simple-container-com/sc-component-backup/service/internal/backup"
 	"github.com/simple-container-com/sc-component-backup/service/internal/backup/project"
+	"github.com/simple-container-com/sc-component-backup/service/internal/backup/prune"
 	"github.com/simple-container-com/sc-component-backup/service/internal/backup/retention"
 	"github.com/simple-container-com/sc-component-backup/service/internal/backup/scheduler"
 	"github.com/simple-container-com/sc-component-backup/service/internal/tenant"
@@ -110,18 +112,12 @@ func (c *ArchivesConfig) Archives(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Retention from the project config, or default.
-	retPolicy := retention.Default()
-	if cfg, pok, perr := c.Projects.Get(r.Context(), name); perr == nil && pok {
-		retPolicy = retention.Retention{
-			Last:    cfg.Retention.Last,
-			Daily:   cfg.Retention.Daily,
-			Weekly:  cfg.Retention.Weekly,
-			Monthly: cfg.Retention.Monthly,
-		}
-		if engine == "" && cfg.Engine != "" {
-			engine = cfg.Engine
-		}
+	// Retention from the project config, or default. The SAME resolution
+	// the pruner uses, so what the SPA shows as "kept" is what a prune
+	// keeps.
+	retPolicy := (&prune.Pruner{Projects: c.Projects}).Policy(r.Context(), name)
+	if cfg, pok, perr := c.Projects.Get(r.Context(), name); perr == nil && pok && engine == "" && cfg.Engine != "" {
+		engine = cfg.Engine
 	}
 
 	// Build the key list for retention.KeepReasons. Only keep SUCCEEDED
@@ -144,7 +140,14 @@ func (c *ArchivesConfig) Archives(w http.ResponseWriter, r *http.Request) {
 		totalBytes += run.SizeBytes
 	}
 
-	reasonsByKey := retention.KeepReasons(keys, retPolicy)
+	// Judged by the run's FinishedAt, not by a timestamp parsed out of
+	// the key: the default path template writes RFC3339, which the key
+	// parser does not read, so every archive would read as "foreign".
+	entries := make([]retention.Entry, 0, len(keys))
+	for _, k := range keys {
+		entries = append(entries, retention.Entry{Key: k, TS: rowsByKey[k].run.FinishedAt})
+	}
+	reasonsByKey := retention.Evaluate(entries, retPolicy, time.Now())
 
 	// Newest archive first — matches the SPA's expected order + is
 	// what operators care about.

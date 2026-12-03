@@ -257,6 +257,7 @@ func NewSchedulerTickHandler(cfg SchedulerTickConfig) http.Handler {
 					AgentURL:     cfg.AgentURL,
 					PathTemplate: cfg.PathTemplate,
 					EcsFactory:   cfg.EcsFactory,
+					Now:          cfg.Now,
 				}, fcfg, t, res, "schedule")
 				if errors.Is(derr, errRunInFlight) {
 					// Lost a race with an overlapping tick or a run the

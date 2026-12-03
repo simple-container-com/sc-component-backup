@@ -37,7 +37,10 @@ type BackupRun struct {
 	SizeBytes          int64     `bson:"sizeBytes,omitempty" json:"sizeBytes,omitempty"`
 	Error              string    `bson:"error,omitempty" json:"error,omitempty"`
 	RetentionExpiresAt time.Time `bson:"retentionExpiresAt,omitempty" json:"retentionExpiresAt,omitempty"`
-	TriggerSource      string    `bson:"triggerSource" json:"triggerSource"` // "schedule" / "operator"
+	// PrunedAt is when retention deleted this run's archive. The row is
+	// kept as the audit trail; S3Path and SizeBytes are cleared.
+	PrunedAt      time.Time `bson:"prunedAt,omitempty" json:"prunedAt,omitempty"`
+	TriggerSource string    `bson:"triggerSource" json:"triggerSource"` // "schedule" / "operator"
 }
 
 // RestoreRun is one operator-triggered restore of a BackupRun's

@@ -90,6 +90,7 @@ function applyRetention(list: { ts: number; size: number; key: string }[], r: Re
   const kept = new Map<string, KeptBy[]>();
   const mark = (k: string, rule: KeptBy) => kept.set(k, [...(kept.get(k) ?? []), rule]);
   sorted.slice(0, r.last).forEach((a) => mark(a.key, "last"));
+  if (r.days > 0) sorted.filter((a) => a.ts >= now() - r.days * 86_400_000).forEach((a) => mark(a.key, "days"));
   for (const rule of ["daily", "weekly", "monthly"] as const) {
     const seen = new Set<string>();
     for (const a of sorted) {
@@ -150,28 +151,28 @@ function seed() {
   // infra-staging — MongoDB, 23 databases, daily at 02:10 UTC, last run partial, a run in progress.
   const infra: ProjectConfig = {
     name: "infra-staging", engine: "mongodb", databases: "all", interval: "1d", timeout: "6h",
-    retention: { last: 7, daily: 7, weekly: 4, monthly: 6 }, retries: 2, shrink_warn_percent: 20,
+    retention: { days: 7, last: 7, daily: 7, weekly: 4, monthly: 6 }, retries: 2, shrink_warn_percent: 20,
     dump_args: ["--numParallelCollections=1"], globals: false,
   };
   projects.set(infra.name, { config: infra, uriSet: true, serverDbs: INFRA_DBS, sizes: Object.fromEntries(INFRA_DBS.map((d, i) => [d, base(d, i)])) });
 
   const billing: ProjectConfig = {
     name: "billing", engine: "postgres", databases: ["billing", "reports"], interval: "6h", timeout: "2h",
-    retention: { last: 8, daily: 7, weekly: 4, monthly: 6 }, retries: 2, shrink_warn_percent: 25,
+    retention: { days: 7, last: 8, daily: 7, weekly: 4, monthly: 6 }, retries: 2, shrink_warn_percent: 25,
     dump_args: ["--exclude-table-data=public.audit_trail"], globals: true,
   };
   projects.set(billing.name, { config: billing, uriSet: true, serverDbs: ["billing", "reports", "sandbox"], sizes: { billing: 742 * MB, reports: 96 * MB } });
 
   const shop: ProjectConfig = {
     name: "shop-legacy", engine: "mariadb", databases: "all", interval: "1d", timeout: "3h",
-    retention: { last: 7, daily: 7, weekly: 4, monthly: 6 }, retries: 1, shrink_warn_percent: 20, dump_args: [], globals: false,
+    retention: { days: 7, last: 7, daily: 7, weekly: 4, monthly: 6 }, retries: 1, shrink_warn_percent: 20, dump_args: [], globals: false,
   };
   projects.set(shop.name, { config: shop, uriSet: true, serverDbs: ["shop", "shop_archive", "wp_blog"], sizes: {} });
 
   // blog — s3import: a sidecar in AWS uploads daily at 03:00 UTC, the NAS pulls every 6h (3 of 4 runs: unchanged).
   const blog: ProjectConfig = {
     name: "blog", engine: "s3import", databases: "all", interval: "6h", timeout: "2h",
-    retention: { last: 7, daily: 14, weekly: 8, monthly: 12 }, retries: 2, shrink_warn_percent: 20, dump_args: [], globals: false,
+    retention: { days: 7, last: 7, daily: 14, weekly: 8, monthly: 12 }, retries: 2, shrink_warn_percent: 20, dump_args: [], globals: false,
   };
   projects.set(blog.name, { config: blog, uriSet: true, serverDbs: ["@content", "ghost"], sizes: { "@content": 184 * MB, ghost: 6.4 * MB } });
 
@@ -271,7 +272,7 @@ function seed() {
   // legacy-crm — overdue: the last success 4 days ago, every daily run since has failed.
   const crm: ProjectConfig = {
     name: "legacy-crm", engine: "mongodb", databases: "all", interval: "1d", timeout: "2h",
-    retention: { last: 7, daily: 7, weekly: 4, monthly: 6 }, retries: 1, shrink_warn_percent: 20, dump_args: [], globals: false,
+    retention: { days: 7, last: 7, daily: 7, weekly: 4, monthly: 6 }, retries: 1, shrink_warn_percent: 20, dump_args: [], globals: false,
   };
   projects.set(crm.name, { config: crm, uriSet: true, serverDbs: ["crm", "crm-files"], sizes: { crm: 210 * MB, "crm-files": 34 * MB } });
   for (let k = 7; k >= 0; k--) {
@@ -294,7 +295,7 @@ function seed() {
     const name = `svc-${String(i).padStart(3, "0")}`;
     const engine: EngineId = (["mongodb", "postgres", "mariadb"] as const)[i % 3]!;
     projects.set(name, {
-      config: { name, engine, databases: "all", interval: "1d", timeout: "1h", retention: { last: 7, daily: 7, weekly: 4, monthly: 3 }, retries: 1, shrink_warn_percent: 20, dump_args: [], globals: false },
+      config: { name, engine, databases: "all", interval: "1d", timeout: "1h", retention: { days: 7, last: 7, daily: 7, weekly: 4, monthly: 3 }, retries: 1, shrink_warn_percent: 20, dump_args: [], globals: false },
       uriSet: true, serverDbs: ["app"], sizes: { app: (5 + (i % 40)) * MB },
     });
     const stale = i % 9 === 0 ? 3 + (i % 4) : 0;

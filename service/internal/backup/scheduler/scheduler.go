@@ -93,9 +93,18 @@ type Scheduler struct {
 	// declared no `notify:` block, so no call site needs a guard.
 	events notify.Publisher
 
+	// afterSuccess runs once a backup has been persisted as succeeded.
+	// The retention pruner hangs here for the in-process path; it is a
+	// hook rather than an import because the pruner reads RunStore.
+	afterSuccess func(ctx context.Context, tenantStack string)
+
 	inflightMu sync.Mutex
 	inflight   map[string]struct{} // key: tenantStack+"\x00"+resourceName
 }
+
+// OnSuccess registers a callback fired after each successful backup is
+// persisted. Not safe to call concurrently with RunOnce; wire it at boot.
+func (s *Scheduler) OnSuccess(fn func(ctx context.Context, tenantStack string)) { s.afterSuccess = fn }
 
 // New constructs a Scheduler. driverFactory defaults to driver.ByName
 // if nil; tests swap for a fake.
@@ -279,6 +288,9 @@ func (s *Scheduler) RunOnce(ctx context.Context, tenantStack, resourceName, trig
 		s.log.Error("persist final backup-run state", "err", err, "runId", runID)
 	}
 	s.publishBackupOutcome(ctx, run)
+	if run.Status == backup.StatusSucceeded && s.afterSuccess != nil {
+		s.afterSuccess(ctx, tenantStack)
+	}
 	return run, nil
 }
 

@@ -123,6 +123,7 @@ export function CountField({
 }
 
 const RET_LABEL: Record<keyof Retention, { title: string; unit: [string, string] }> = {
+  days: { title: "Keep for", unit: ["day", "days"] },
   last: { title: "Latest", unit: ["archive", "archives"] },
   daily: { title: "Daily", unit: ["day", "days"] },
   weekly: { title: "Weekly", unit: ["week", "weeks"] },
@@ -132,10 +133,10 @@ const RET_LABEL: Record<keyof Retention, { title: string; unit: [string, string]
 export function RetentionEditor({ v, set, errors }: { v: FormValues; set: (r: FormValues["retention"]) => void; errors: Errors }) {
   const nums = RETENTION_KEYS.map((k) => (/^\d+$/.test(v.retention[k]) ? parseInt(v.retention[k], 10) : NaN));
   const valid = nums.every((x) => !Number.isNaN(x));
-  const r = valid ? { last: nums[0]!, daily: nums[1]!, weekly: nums[2]!, monthly: nums[3]! } : null;
+  const r = valid ? { days: nums[0]!, last: nums[1]!, daily: nums[2]!, weekly: nums[3]!, monthly: nums[4]! } : null;
   return (
     <div>
-      <div className="grid grid-cols-2 gap-x-4 gap-y-4 sm:grid-cols-4">
+      <div className="grid grid-cols-2 gap-x-4 gap-y-4 sm:grid-cols-5">
         {RETENTION_KEYS.map((k, i) => (
           <CountField
             key={k}

@@ -4,6 +4,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -12,12 +13,17 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/simple-container-com/sc-component-backup/service/internal/backup"
+	"github.com/simple-container-com/sc-component-backup/service/internal/backup/prune"
 	"github.com/simple-container-com/sc-component-backup/service/internal/backup/scheduler"
 )
 
 // InternalRunCompleteConfig bundles the handler's deps.
 type InternalRunCompleteConfig struct {
-	Runs scheduler.RunStore
+	// Pruner enforces retention after a successful run. nil disables.
+	Pruner *prune.Pruner
+	// PruneMode is off | dry-run | enforce (see prune.ParseMode).
+	PruneMode prune.Mode
+	Runs      scheduler.RunStore
 }
 
 // InternalRunCompleteRequest is the body the Fargate worker POSTs on
@@ -107,6 +113,16 @@ func InternalRunComplete(cfg InternalRunCompleteConfig) http.Handler {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]string{"run_id": run.ID, "status": string(run.Status)})
+
+		// Retention runs here, inside the invocation: Lambda freezes the
+		// container the moment the handler returns, so a goroutine would
+		// be suspended mid-delete. The run is already persisted, the
+		// prune is bounded, and Auto never fails the callback.
+		if run.Status == backup.StatusSucceeded && cfg.Pruner != nil {
+			pctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 60*time.Second)
+			defer cancel()
+			cfg.Pruner.Auto(pctx, cfg.PruneMode, run.TenantStack, nil)
+		}
 	})
 }
 

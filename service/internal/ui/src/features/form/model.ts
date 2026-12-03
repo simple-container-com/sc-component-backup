@@ -19,7 +19,7 @@ export interface FormValues {
 
 export type Errors = Partial<Record<string, string>>;
 
-export const RETENTION_KEYS: (keyof Retention)[] = ["last", "daily", "weekly", "monthly"];
+export const RETENTION_KEYS: (keyof Retention)[] = ["days", "last", "daily", "weekly", "monthly"];
 
 export function defaults(engine: EngineId = "mongodb", meta?: EngineMeta[]): FormValues {
   return {
@@ -29,7 +29,7 @@ export function defaults(engine: EngineId = "mongodb", meta?: EngineMeta[]): For
     databases: [],
     interval: "1d",
     timeout: "6h",
-    retention: { last: "7", daily: "7", weekly: "4", monthly: "6" },
+    retention: { days: "7", last: "0", daily: "0", weekly: "0", monthly: "0" },
     retries: "2",
     shrink: "20",
     dumpArgs: [],
@@ -47,7 +47,7 @@ export function fromConfig(c: ProjectConfig): FormValues {
     interval: c.interval,
     timeout: c.timeout,
     retention: {
-      last: String(c.retention.last), daily: String(c.retention.daily),
+      days: String(c.retention.days ?? 0), last: String(c.retention.last), daily: String(c.retention.daily),
       weekly: String(c.retention.weekly), monthly: String(c.retention.monthly),
     },
     retries: String(c.retries),
@@ -68,7 +68,7 @@ export function toConfig(v: FormValues, engine?: EngineMeta): ProjectConfig {
     interval: v.interval.trim(),
     timeout: v.timeout.trim(),
     retention: {
-      last: int(v.retention.last), daily: int(v.retention.daily),
+      days: int(v.retention.days), last: int(v.retention.last), daily: int(v.retention.daily),
       weekly: int(v.retention.weekly), monthly: int(v.retention.monthly),
     },
     retries: int(v.retries),
@@ -80,7 +80,7 @@ export function toConfig(v: FormValues, engine?: EngineMeta): ProjectConfig {
 }
 
 export function retentionNumbers(v: FormValues): Retention | null {
-  const r = { last: int(v.retention.last), daily: int(v.retention.daily), weekly: int(v.retention.weekly), monthly: int(v.retention.monthly) };
+  const r = { days: int(v.retention.days), last: int(v.retention.last), daily: int(v.retention.daily), weekly: int(v.retention.weekly), monthly: int(v.retention.monthly) };
   return Object.values(r).some(Number.isNaN) ? null : r;
 }
 
