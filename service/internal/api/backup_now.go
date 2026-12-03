@@ -168,6 +168,10 @@ func NewBackupNowHandler(cfg BackupNowConfig) http.Handler {
 // STORAGE_BUCKET, and it injected none of RUN_ID / AGENT_URL /
 // AGENT_TOKEN, so the worker could never report completion and every
 // tenant stayed permanently "never backed up".
+// errRunInFlight is returned for a scheduled dispatch that found a live
+// run for the same tenant+resource. The tick reports it as skipped.
+var errRunInFlight = fmt.Errorf("a backup is already in flight")
+
 func dispatchViaFargate(ctx context.Context, cfg BackupNowConfig, fcfg *FargateDispatchConfig, t tenant.Record, resource tenant.Resource, trigger string) (backup.BackupRun, string, error) {
 	if cfg.Runs == nil {
 		return backup.BackupRun{}, "", fmt.Errorf("Fargate dispatch: run store not wired")
@@ -182,6 +186,15 @@ func dispatchViaFargate(ctx context.Context, cfg BackupNowConfig, fcfg *FargateD
 	driverName := resource.Connection["driver"]
 	if driverName == "" {
 		return backup.BackupRun{}, "", fmt.Errorf("tenant %q resource %q: connection.driver empty", t.StackName, resource.Name)
+	}
+	// Re-check at the last moment, scheduled path only. tenantIsDue ran
+	// earlier in the tick, and EventBridge delivers at least once, so two
+	// ticks can overlap; Run Now stays unconditional because an operator
+	// pressing the button means it.
+	if trigger == "schedule" {
+		if r, ok := inFlightRun(ctx, cfg.Runs, t.StackName, resource.Name, time.Now().UTC()); ok {
+			return backup.BackupRun{}, "", fmt.Errorf("%w (run %s)", errRunInFlight, r.ID)
+		}
 	}
 	runID := uuid.NewString()
 	now := time.Now().UTC()

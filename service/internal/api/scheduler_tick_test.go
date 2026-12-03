@@ -626,3 +626,131 @@ func TestSchedulerTick_NilReplicationTickIsSkipped(t *testing.T) {
 		t.Fatalf("tick status = %d, want 202", rec.Code)
 	}
 }
+
+// TestSchedulerTick_InFlightRunIsNotDue is the regression for the
+// 2026-12-03 duplicate-dump bursts. With a 2-minute tick and an 8-14
+// minute dump, a tenant whose only history is a RUNNING row used to read
+// as due on every tick (only succeeded rows counted), so each tick
+// dispatched another Fargate task: 7 runs of one 1.9 GB database per
+// cycle, four of which then failed together against the source.
+func TestSchedulerTick_InFlightRunIsNotDue(t *testing.T) {
+	restore := setupTickEnv(t)
+	defer restore()
+
+	now := time.Date(2026, 12, 3, 21, 0, 0, 0, time.UTC)
+	mongo := []tenant.Resource{
+		{Name: "mongo", Connection: map[string]string{"driver": "mongodb", "uri": "mongodb://h/", "database": "db1"}},
+	}
+
+	for name, tc := range map[string]struct {
+		history   []backup.BackupRun
+		force     bool
+		wantFired int
+	}{
+		"running, first ever dump": {
+			history: []backup.BackupRun{
+				{TenantStack: "t", ResourceName: "mongo", Status: backup.StatusRunning, StartedAt: now.Add(-2 * time.Minute)},
+			},
+		},
+		"running, last success past the interval": {
+			history: []backup.BackupRun{
+				{TenantStack: "t", ResourceName: "mongo", Status: backup.StatusSucceeded, FinishedAt: now.Add(-5 * time.Hour)},
+				{TenantStack: "t", ResourceName: "mongo", Status: backup.StatusRunning, StartedAt: now.Add(-10 * time.Minute)},
+			},
+		},
+		"pending counts as in flight": {
+			history: []backup.BackupRun{
+				{TenantStack: "t", ResourceName: "mongo", Status: backup.StatusPending, StartedAt: now.Add(-1 * time.Minute)},
+			},
+		},
+		// force skips the due-check, not the in-flight guard: nobody
+		// wants a second concurrent dump of the same database.
+		"force does not double up": {
+			force: true,
+			history: []backup.BackupRun{
+				{TenantStack: "t", ResourceName: "mongo", Status: backup.StatusRunning, StartedAt: now.Add(-3 * time.Minute)},
+			},
+		},
+		// Orphaned: the worker's JWT expired at 90 min, so it can never
+		// report completion. Retrying must not wait for the 2 h watchdog.
+		"running past the window is orphaned": {
+			history: []backup.BackupRun{
+				{TenantStack: "t", ResourceName: "mongo", Status: backup.StatusRunning, StartedAt: now.Add(-100 * time.Minute)},
+			},
+			wantFired: 1,
+		},
+		// A failed attempt is terminal: retry, as before.
+		"failed is retried": {
+			history: []backup.BackupRun{
+				{TenantStack: "t", ResourceName: "mongo", Status: backup.StatusFailed, StartedAt: now.Add(-5 * time.Minute), FinishedAt: now.Add(-1 * time.Minute)},
+			},
+			wantFired: 1,
+		},
+	} {
+		store := tenant.NewInMemoryStore()
+		_ = store.Upsert(context.Background(), tenant.Record{StackName: "t", Resources: mongo, IntervalMinutes: 240})
+
+		fired := 0
+		h := NewSchedulerTickHandler(SchedulerTickConfig{
+			Tenants:    store,
+			Runs:       runsWith("t", tc.history...),
+			MintWorker: func(string, string, time.Duration) (string, error) { return "worker-jwt", nil },
+			AgentURL:   "https://backup.example.com",
+			Ecs: &fakeEcs{runTask: func(context.Context, *ecs.RunTaskInput, ...func(*ecs.Options)) (*ecs.RunTaskOutput, error) {
+				fired++
+				return &ecs.RunTaskOutput{}, nil
+			}},
+			Now: func() time.Time { return now },
+		})
+		target := "/api/v1/scheduler/tick"
+		if tc.force {
+			target += "?force=true"
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, tickRequest(target))
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("%s: code %d, body %s", name, rec.Code, rec.Body.String())
+		}
+		if fired != tc.wantFired {
+			t.Errorf("%s: fired %d, want %d (body %s)", name, fired, tc.wantFired, rec.Body.String())
+		}
+		if tc.wantFired == 0 && !strings.Contains(rec.Body.String(), "in flight") {
+			t.Errorf("%s: skip reason must say in flight: %s", name, rec.Body.String())
+		}
+	}
+}
+
+// Back-to-back ticks against a store that records each dispatch must
+// fire exactly once — the shape of the production bug, end to end.
+func TestSchedulerTick_RepeatedTicksFireOnce(t *testing.T) {
+	restore := setupTickEnv(t)
+	defer restore()
+
+	store := tenant.NewInMemoryStore()
+	_ = store.Upsert(context.Background(), tenant.Record{StackName: "t", IntervalMinutes: 240, Resources: []tenant.Resource{
+		{Name: "mongo", Connection: map[string]string{"driver": "mongodb", "uri": "mongodb://h/", "database": "db1"}},
+	}})
+	fired := 0
+	// dispatchViaFargate stamps StartedAt with the wall clock, so the
+	// handler's injected Now must be wall-clock-adjacent for the guard.
+	h := NewSchedulerTickHandler(SchedulerTickConfig{
+		Tenants:    store,
+		Runs:       scheduler.NewInMemoryRunStore(),
+		MintWorker: func(string, string, time.Duration) (string, error) { return "worker-jwt", nil },
+		AgentURL:   "https://backup.example.com",
+		Ecs: &fakeEcs{runTask: func(context.Context, *ecs.RunTaskInput, ...func(*ecs.Options)) (*ecs.RunTaskOutput, error) {
+			fired++
+			return &ecs.RunTaskOutput{Tasks: []ecstypes.Task{{TaskArn: aws.String("arn:task/1")}}}, nil
+		}},
+	})
+	for i := 0; i < 7; i++ {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, tickRequest("/api/v1/scheduler/tick"))
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("tick %d: %d %s", i, rec.Code, rec.Body.String())
+		}
+	}
+	if fired != 1 {
+		t.Fatalf("7 ticks while the first dump runs fired %d tasks, want 1", fired)
+	}
+}

@@ -31,6 +31,51 @@ type runLister interface {
 	ListBackupsByTenant(ctx context.Context, tenantStack string) ([]backup.BackupRun, error)
 }
 
+// InFlightWindow is how long a `running`/`pending` row keeps its tenant
+// from being dispatched again.
+//
+// It matches the worker JWT's 90-minute TTL (dispatchViaFargate): past
+// that the worker can no longer report completion, so the row is
+// orphaned rather than in flight. The watchdog reclassifies it at 2 h;
+// this window is deliberately shorter so a worker that died silently
+// delays the retry by 90 minutes, not 2 hours.
+const InFlightWindow = 90 * time.Minute
+
+// inFlightRun returns a run for this tenant that is still executing: a
+// non-terminal row started within InFlightWindow. `resource` narrows it
+// to one resource; empty matches any.
+//
+// Without this the due-check was blind to a dump in progress. It only
+// reads SUCCEEDED rows, so a tenant stays due for the whole length of
+// its first dump — and at a 2-minute tick and an 8-14 minute dump that
+// meant 4-7 duplicate Fargate tasks per cycle (live 2026-12-03: 7 runs
+// of forge-conductor--staging from 20:59 to 21:11, 7 more from 16:33).
+// Four of them then failed together against the same Mongo source.
+func inFlightRun(ctx context.Context, runs runLister, stack, resource string, now time.Time) (backup.BackupRun, bool) {
+	if runs == nil {
+		return backup.BackupRun{}, false
+	}
+	list, err := runs.ListBackupsByTenant(ctx, stack)
+	if err != nil {
+		// Same direction as lastSuccessAt: an unreadable history must
+		// not be able to stop a backup.
+		return backup.BackupRun{}, false
+	}
+	for _, r := range list {
+		if r.Status != backup.StatusRunning && r.Status != backup.StatusPending {
+			continue
+		}
+		if resource != "" && r.ResourceName != resource {
+			continue
+		}
+		if r.StartedAt.IsZero() || now.Sub(r.StartedAt) >= InFlightWindow {
+			continue
+		}
+		return r, true
+	}
+	return backup.BackupRun{}, false
+}
+
 // lastSuccessAt returns when this tenant last completed a backup, and
 // whether it ever has.
 //
@@ -81,6 +126,12 @@ func lastSuccessAt(ctx context.Context, runs runLister, stack string) (time.Time
 func tenantIsDue(ctx context.Context, runs runLister, stack string, intervalMinutes int, now time.Time) (bool, string) {
 	if intervalMinutes <= 0 {
 		intervalMinutes = DefaultIntervalMinutes
+	}
+	// A dump already running is not "due", whatever the last success
+	// says — including "never backed up", which is exactly the state a
+	// tenant is in during its first dump.
+	if r, ok := inFlightRun(ctx, runs, stack, "", now); ok {
+		return false, "run " + r.ID + " in flight since " + r.StartedAt.UTC().Format(time.RFC3339)
 	}
 	last, ever := lastSuccessAt(ctx, runs, stack)
 	if !ever {
