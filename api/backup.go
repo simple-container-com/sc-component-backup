@@ -60,6 +60,13 @@ type BackupConfig struct {
 	// consumer holding SigningKey cannot mint them. Provision-only.
 	OperatorSigningKey string `json:"operatorSigningKey,omitempty" yaml:"operatorSigningKey,omitempty"`
 
+	// AcceptLegacyTenantKey, true unless set to false, also accepts tenant
+	// tokens signed with the master SigningKey instead of the tenant's
+	// derived key, logging a warning naming the tenant. A transition switch:
+	// set it false once every consumer's scope holds its derived key. To be
+	// removed in a later release. Provision-only.
+	AcceptLegacyTenantKey *bool `json:"acceptLegacyTenantKey,omitempty" yaml:"acceptLegacyTenantKey,omitempty"`
+
 	// DeregisterOnDestroy, when false, keeps a consumer's tenant after its
 	// stack is destroyed. Default true. Deregistering stops its backups and
 	// drops its DB credentials; archives are kept.
