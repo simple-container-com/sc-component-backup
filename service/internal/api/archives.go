@@ -158,11 +158,18 @@ func (c *ArchivesConfig) Archives(w http.ResponseWriter, r *http.Request) {
 	archives := make([]archiveJSON, 0, len(keys))
 	for _, k := range keys {
 		row := rowsByKey[k]
+		// An archive past the window has no entry in reasonsByKey. The
+		// SPA reads kept_by.length, so it must serialise as [] — a nil
+		// slice would be null and crash the page.
+		keptBy := reasonsByKey[k]
+		if keptBy == nil {
+			keptBy = []string{}
+		}
 		archives = append(archives, archiveJSON{
 			Key:    row.run.S3Path,
 			TS:     row.run.FinishedAt.UTC().Format("2006-01-02T15:04:05Z"),
 			Size:   row.run.SizeBytes,
-			KeptBy: reasonsByKey[k],
+			KeptBy: keptBy,
 		})
 	}
 

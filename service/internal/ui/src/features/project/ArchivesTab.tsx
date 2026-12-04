@@ -58,7 +58,7 @@ function Template({ text }: { text: string }) {
 }
 
 function KeptBy({ rules, retention }: { rules: Archive["kept_by"]; retention?: Retention }) {
-  if (!rules.length) return <span className="text-xs text-faint">will be deleted</span>;
+  if (!rules?.length) return <span className="text-xs text-faint">will be deleted</span>;
   return (
     <span className="flex flex-wrap gap-1">
       {rules.map((r) => (
