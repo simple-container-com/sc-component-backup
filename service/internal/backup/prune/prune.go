@@ -45,14 +45,16 @@ const (
 	ModeEnforce Mode = "enforce"
 )
 
-// ParseMode reads BACKUP_RETENTION_MODE. Unknown or empty is dry-run:
-// deleting backups is irreversible, so it is opt-in.
+// ParseMode reads BACKUP_RETENTION_MODE. Empty (unset) enforces the
+// retention policy, which is the point of configuring one. Deleting
+// backups is irreversible, so an unrecognised value fails safe to
+// dry-run instead of guessing; "off" and "dry-run" opt out explicitly.
 func ParseMode(s string) Mode {
 	switch Mode(strings.ToLower(strings.TrimSpace(s))) {
+	case "", ModeEnforce:
+		return ModeEnforce
 	case ModeOff:
 		return ModeOff
-	case ModeEnforce:
-		return ModeEnforce
 	default:
 		return ModeDryRun
 	}
