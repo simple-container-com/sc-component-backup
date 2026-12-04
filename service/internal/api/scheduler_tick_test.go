@@ -26,7 +26,16 @@ import (
 )
 
 type fakeEcs struct {
-	runTask func(ctx context.Context, params *ecs.RunTaskInput, optFns ...func(*ecs.Options)) (*ecs.RunTaskOutput, error)
+	runTask   func(ctx context.Context, params *ecs.RunTaskInput, optFns ...func(*ecs.Options)) (*ecs.RunTaskOutput, error)
+	listTasks func(ctx context.Context, params *ecs.ListTasksInput, optFns ...func(*ecs.Options)) (*ecs.ListTasksOutput, error)
+}
+
+// ListTasks defaults to "nothing running" so existing tests are unaffected.
+func (f *fakeEcs) ListTasks(ctx context.Context, p *ecs.ListTasksInput, opts ...func(*ecs.Options)) (*ecs.ListTasksOutput, error) {
+	if f.listTasks == nil {
+		return &ecs.ListTasksOutput{}, nil
+	}
+	return f.listTasks(ctx, p, opts...)
 }
 
 func (f *fakeEcs) RunTask(ctx context.Context, p *ecs.RunTaskInput, opts ...func(*ecs.Options)) (*ecs.RunTaskOutput, error) {
@@ -752,5 +761,87 @@ func TestSchedulerTick_RepeatedTicksFireOnce(t *testing.T) {
 	}
 	if fired != 1 {
 		t.Fatalf("7 ticks while the first dump runs fired %d tasks, want 1", fired)
+	}
+}
+
+// A worker task already running for the tenant must stop a scheduled
+// dispatch even when the run table shows nothing (another Lambda
+// replica has not replicated the row yet), and the lookup must be
+// scoped to this tenant's StartedBy tag.
+func TestSchedulerTick_SkipsTenantWithRunningWorkerTask(t *testing.T) {
+	defer setupTickEnv(t)()
+	store := tenant.NewInMemoryStore()
+	_ = store.Upsert(context.Background(), tenant.Record{StackName: "busy", Resources: []tenant.Resource{
+		{Name: "db", Connection: map[string]string{"driver": "mongodb"}},
+	}})
+
+	var asked []string
+	fired := 0
+	h := NewSchedulerTickHandler(SchedulerTickConfig{
+		Tenants:    store,
+		Runs:       scheduler.NewInMemoryRunStore(),
+		MintWorker: func(string, string, time.Duration) (string, error) { return "worker-jwt", nil },
+		AgentURL:   "https://backup.example.com",
+		Ecs: &fakeEcs{
+			runTask: func(context.Context, *ecs.RunTaskInput, ...func(*ecs.Options)) (*ecs.RunTaskOutput, error) {
+				fired++
+				return &ecs.RunTaskOutput{Tasks: []ecstypes.Task{{TaskArn: aws.String("arn:task")}}}, nil
+			},
+			listTasks: func(_ context.Context, in *ecs.ListTasksInput, _ ...func(*ecs.Options)) (*ecs.ListTasksOutput, error) {
+				asked = append(asked, aws.ToString(in.StartedBy))
+				return &ecs.ListTasksOutput{TaskArns: []string{"arn:aws:ecs:task/running"}}, nil
+			},
+		},
+		Now: func() time.Time { return time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC) },
+	})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, tickRequest("/api/v1/scheduler/tick"))
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("code %d, body %s", rec.Code, rec.Body.String())
+	}
+	if fired != 0 {
+		t.Fatalf("dispatched %d tasks while one was already running", fired)
+	}
+	if len(asked) != 1 || asked[0] != "schedule:busy" {
+		t.Fatalf("ListTasks startedBy = %v, want [schedule:busy]", asked)
+	}
+	if !strings.Contains(rec.Body.String(), "already running") {
+		t.Errorf("skip reason missing from response: %s", rec.Body.String())
+	}
+}
+
+// A failing ListTasks (e.g. IAM not yet granting ecs:ListTasks) must not
+// stop backups: the check fails open.
+func TestSchedulerTick_ListTasksErrorFailsOpen(t *testing.T) {
+	defer setupTickEnv(t)()
+	store := tenant.NewInMemoryStore()
+	_ = store.Upsert(context.Background(), tenant.Record{StackName: "t", Resources: []tenant.Resource{
+		{Name: "db", Connection: map[string]string{"driver": "mongodb"}},
+	}})
+
+	fired := 0
+	h := NewSchedulerTickHandler(SchedulerTickConfig{
+		Tenants:    store,
+		Runs:       scheduler.NewInMemoryRunStore(),
+		MintWorker: func(string, string, time.Duration) (string, error) { return "worker-jwt", nil },
+		AgentURL:   "https://backup.example.com",
+		Ecs: &fakeEcs{
+			runTask: func(context.Context, *ecs.RunTaskInput, ...func(*ecs.Options)) (*ecs.RunTaskOutput, error) {
+				fired++
+				return &ecs.RunTaskOutput{Tasks: []ecstypes.Task{{TaskArn: aws.String("arn:task")}}}, nil
+			},
+			listTasks: func(context.Context, *ecs.ListTasksInput, ...func(*ecs.Options)) (*ecs.ListTasksOutput, error) {
+				return nil, errors.New("AccessDeniedException: not authorized to perform ecs:ListTasks")
+			},
+		},
+		Now: func() time.Time { return time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC) },
+	})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, tickRequest("/api/v1/scheduler/tick"))
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("code %d, body %s", rec.Code, rec.Body.String())
+	}
+	if fired != 1 {
+		t.Fatalf("fired %d, want 1 (fail-open)", fired)
 	}
 }
