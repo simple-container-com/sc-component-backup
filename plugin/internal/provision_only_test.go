@@ -36,6 +36,13 @@ const provisionOnlyTestKey = "test-signing-key"
 // hands it component_raw, with a Cloud SQL Postgres sibling discovered.
 func runConsumerProcess(t *testing.T, raw map[string]any) (body string, bearer string, col pApi.ComputeContextCollector) {
 	t.Helper()
+	return runConsumerProcessAs(t, raw, "")
+}
+
+// runConsumerProcessAs is runConsumerProcess with RequestHeader.project_name
+// set to project.
+func runConsumerProcessAs(t *testing.T, raw map[string]any, project string) (body string, bearer string, col pApi.ComputeContextCollector) {
+	t.Helper()
 	var mu sync.Mutex
 	var bodies, tokens []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -61,7 +68,7 @@ func runConsumerProcess(t *testing.T, raw map[string]any) (body string, bearer s
 		StackParams: &api.StackParams{StackName: "app--staging", Environment: "staging"},
 	}
 	err := sdk.RunErr(func(ctx *sdk.Context) error {
-		_, perr := NewProcessor(ProcessorConfig{HTTPClient: srv.Client()}).Process(ctx, api.Stack{}, input, col, pApi.ProvisionParams{})
+		_, perr := NewProcessor(ProcessorConfig{HTTPClient: srv.Client(), Project: project}).Process(ctx, api.Stack{}, input, col, pApi.ProvisionParams{})
 		return perr
 	}, sdk.WithMocks("project", "stack", noopMocks{}))
 	if err != nil {
@@ -112,5 +119,24 @@ func TestProcess_RegistersWithoutProvisionOnlyFields(t *testing.T) {
 	}
 	if full != stripped {
 		t.Errorf("provision-only keys changed what ComputeProcess registers:\n without: %s\n with:    %s", stripped, full)
+	}
+}
+
+// The register token, which the consumer also receives as its token env, carries
+// the header's project as its project claim, and none against an older core.
+func TestProcess_RegisterTokenCarriesProject(t *testing.T) {
+	for _, project := range []string{"app", ""} {
+		_, bearer, _ := runConsumerProcessAs(t, map[string]any{"signingKey": provisionOnlyTestKey}, project)
+		claims := jwt.MapClaims{}
+		if _, _, err := jwt.NewParser().ParseUnverified(bearer, claims); err != nil {
+			t.Fatalf("parse token: %v", err)
+		}
+		got, has := claims["project"].(string)
+		if project == "" && has {
+			t.Errorf("no project_name: token carries project=%q, want no project claim", got)
+		}
+		if project != "" && got != project {
+			t.Errorf("token project=%q, want %q", got, project)
+		}
 	}
 }

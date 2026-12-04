@@ -104,7 +104,7 @@ func TestPushRegister_NonRetryable4xx(t *testing.T) {
 func TestMintJWT(t *testing.T) {
 	RegisterTestingT(t)
 
-	tok, err := mintJWT("a-fake-signing-key-that-is-at-least-32-bytes-long", "my-consumer-stack", 60)
+	tok, err := mintJWT("a-fake-signing-key-that-is-at-least-32-bytes-long", "my-consumer-stack", "", 60)
 	Expect(err).ToNot(HaveOccurred())
 	Expect(tok).ToNot(BeEmpty())
 	// HS256 JWTs are 3 base64url segments separated by dots.

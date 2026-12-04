@@ -60,6 +60,10 @@ type ProcessorConfig struct {
 
 	// ConsumerUses is the consumer's uses: list (client descriptor).
 	ConsumerUses []string
+
+	// Project is RequestHeader.project_name, carried as the tenant token's
+	// project claim. Empty against an older SC core.
+	Project string
 }
 
 // Processor is the ComputeProcessor for a `uses: [my-backup]` consumer.
@@ -113,7 +117,7 @@ func (p *Processor) Process(ctx *sdk.Context, _ api.Stack, input api.ResourceInp
 		return nil, errors.Wrapf(err, "component %q unable to resolve signingKey", resName)
 	}
 
-	tenantToken, err := mintJWT(signingKey, stackName, jwtLifetime)
+	tenantToken, err := mintJWT(signingKey, stackName, p.cfg.Project, jwtLifetime)
 	if err != nil {
 		return nil, errors.Wrap(err, "mint per-consumer JWT")
 	}
@@ -601,11 +605,11 @@ func readConsumerResources(_ api.ResourceInput) []TenantResource {
 // mintJWT creates a short-TTL HS256 JWT for the tenant record. Signing
 // key is the operator's `config.signingKey` secret value, the same key
 // the service was deployed with (as SERVICE_JWT_SECRET env).
-func mintJWT(signingKey, tenant string, lifetime time.Duration) (string, error) {
-	return mintJWTWithOp(signingKey, "register", tenant, lifetime)
+func mintJWT(signingKey, tenant, project string, lifetime time.Duration) (string, error) {
+	return mintJWTWithOp(signingKey, "register", tenant, project, lifetime)
 }
 
-func mintJWTWithOp(signingKey, op, tenant string, lifetime time.Duration) (string, error) {
+func mintJWTWithOp(signingKey, op, tenant, project string, lifetime time.Duration) (string, error) {
 	now := time.Now().UTC()
 	claims := jwt.MapClaims{
 		"op":     op,
@@ -614,8 +618,17 @@ func mintJWTWithOp(signingKey, op, tenant string, lifetime time.Duration) (strin
 		"exp":    now.Add(lifetime).Unix(),
 		"nbf":    now.Unix(),
 	}
+	withProject(claims, project)
 	tok := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
 	return tok.SignedString([]byte(signingKey))
+}
+
+// withProject adds the project claim the service picks the verification key
+// from. Without one (an older core) the token only passes as legacy.
+func withProject(claims jwt.MapClaims, project string) {
+	if project != "" {
+		claims["project"] = project
+	}
 }
 
 // TenantRecord is the request body shape for POST /api/v1/tenants/register.

@@ -22,8 +22,9 @@ import (
 const deregKey = "0123456789abcdef0123456789abcdef-dereg"
 
 type deregCall struct {
-	method, path, op, tenant, sub string
-	ttl                           time.Duration
+	method, path, op, tenant, sub, project string
+	hasProject                             bool
+	ttl                                    time.Duration
 }
 
 // deregServer records each request and verifies its token with deregKey.
@@ -42,10 +43,11 @@ func deregServer(t *testing.T, status int, delay time.Duration) (*httptest.Serve
 		op, _ := claims["op"].(string)
 		tenant, _ := claims["tenant"].(string)
 		sub, _ := claims["sub"].(string)
+		project, hasProject := claims["project"].(string)
 		exp, _ := claims["exp"].(float64)
 		iat, _ := claims["iat"].(float64)
 		mu.Lock()
-		calls = append(calls, deregCall{r.Method, r.URL.Path, op, tenant, sub, time.Duration(exp-iat) * time.Second})
+		calls = append(calls, deregCall{r.Method, r.URL.Path, op, tenant, sub, project, hasProject, time.Duration(exp-iat) * time.Second})
 		mu.Unlock()
 		if delay > 0 {
 			time.Sleep(delay)
@@ -83,7 +85,7 @@ func usedResource(name, serviceURL string, raw map[string]any) *scpluginv1.PreDe
 
 func destroyReq(dryRun bool, used ...*scpluginv1.PreDestroyUsedResource) *scpluginv1.PreDestroyRequest {
 	return &scpluginv1.PreDestroyRequest{
-		Header:        &scpluginv1.RequestHeader{StackName: "app--prod", Environment: "prod", DryRun: dryRun},
+		Header:        &scpluginv1.RequestHeader{StackName: "app--prod", ProjectName: "app", Environment: "prod", DryRun: dryRun},
 		UsedResources: used,
 	}
 }
@@ -123,8 +125,8 @@ func TestPreDestroy_DeregistersConsumerWithTokenForThatStackOnly(t *testing.T) {
 	if c.method != http.MethodDelete || c.path != "/api/v1/tenants/app--prod" {
 		t.Errorf("request = %s %s, want DELETE /api/v1/tenants/app--prod", c.method, c.path)
 	}
-	if c.op != "deregister" || c.tenant != "app--prod" || c.sub != "app--prod" {
-		t.Errorf("token op=%q tenant=%q sub=%q, want deregister for app--prod only", c.op, c.tenant, c.sub)
+	if c.op != "deregister" || c.tenant != "app--prod" || c.sub != "app--prod" || c.project != "app" {
+		t.Errorf("token op=%q tenant=%q sub=%q project=%q, want deregister for app--prod in project app", c.op, c.tenant, c.sub, c.project)
 	}
 	if c.ttl <= 0 || c.ttl > time.Minute {
 		t.Errorf("token lifetime = %s, want short (<= 1m)", c.ttl)
@@ -201,5 +203,23 @@ func TestPreDestroy_FallsBackToTemplateURLExport(t *testing.T) {
 	}
 	if len(calls()) != 1 {
 		t.Fatal("want the DELETE to reach the template's function URL")
+	}
+}
+
+// An older core sends no project_name: the token then carries no project
+// claim, which the service still accepts under acceptLegacyTenantKey.
+func TestPreDestroy_NoProjectNameOmitsProjectClaim(t *testing.T) {
+	srv, calls := deregServer(t, http.StatusOK, 0)
+	req := destroyReq(false, usedResource("my-comp", srv.URL, nil))
+	req.Header.ProjectName = ""
+	if err := preDestroy(t.Context(), scPlugin.NewPublisher(0), req); err != nil {
+		t.Fatal(err)
+	}
+	got := calls()
+	if len(got) != 1 {
+		t.Fatalf("calls = %+v, want one DELETE", got)
+	}
+	if got[0].hasProject {
+		t.Errorf("token carries project=%q without a project_name on the header, want no project claim", got[0].project)
 	}
 }
