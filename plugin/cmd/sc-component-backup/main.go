@@ -92,6 +92,9 @@ type backupPlugin struct {
 	mu       sync.Mutex
 	progress *scPlugin.Publisher
 	broker   *hplugin.GRPCBroker
+
+	// Test seam for Provision's Pulumi context.
+	provisionContextOpts []runtime.ContextOption
 }
 
 // SetBroker implements scPlugin.BrokerAware. Captures the broker so
@@ -725,7 +728,7 @@ func (p *backupPlugin) Schema(_ context.Context, _ *scpluginv1.SchemaRequest) (*
 // the absence and returns a placeholder URL; the smoke will proceed
 // against the service's address injected manually.
 func (p *backupPlugin) Provision(stdctx context.Context, req *scpluginv1.ProvisionRequest) (resp *scpluginv1.ProvisionResponse, err error) {
-	rctx, err := runtime.NewContext(stdctx, req.GetHeader(), runtime.WithLocalEngineFallback(p.progress))
+	rctx, err := runtime.NewContext(stdctx, req.GetHeader(), append([]runtime.ContextOption{runtime.WithLocalEngineFallback(p.progress)}, p.provisionContextOpts...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -740,32 +743,9 @@ func (p *backupPlugin) Provision(stdctx context.Context, req *scpluginv1.Provisi
 	}
 
 	rctx.Pulumi.Export(fmt.Sprintf("%s-service-url", req.GetResourceName()), sdk.String(serviceURL))
-
-	// PreDestroy cleanup prep: export signingKey to parent stack state
-	// so the parent-side hook can mint a short-TTL JWT to call the
-	// backup service for tenant enumeration. Wrapped in sdk.ToSecret
-	// so the state checkpoint encrypts it + `sc stack outputs` masks.
-	//
-	// Pre-Tier-4 this block also exported atlasAdmin.{public-key,
-	// private-key,project-id} for the plugin's own Atlas REST calls.
-	// Tier-4 removes atlasAdmin from the component config entirely —
-	// scoped-user mint + delete both flow via peer-invoke to the
-	// database-owning plugin (sc-plugin-mongodb for mongodb, etc.).
-	// No driver-specific credentials cross through this plugin.
-	{
-		raw, rawErr := backupInternal.ComponentRawFromProvisionRequestLocal(req)
-		if rawErr == nil && raw != nil {
-			resName := req.GetResourceName()
-			if sk, ok := raw["signingKey"].(string); ok && sk != "" {
-				rctx.Pulumi.Export(resName+"-signing-key", sdk.ToSecret(sdk.String(sk)))
-			}
-			// Not "-operator-signing-key": PreDestroy discovers components
-			// by the "-signing-key" suffix.
-			if opk, _ := raw["operatorSigningKey"].(string); opk != "" {
-				rctx.Pulumi.Export(resName+"-operator-key", sdk.ToSecret(sdk.String(opk)))
-			}
-		}
-	}
+	// Never export signingKey or operatorSigningKey: consumer stacks read
+	// and decrypt parent outputs. PreDestroy finds the component by this.
+	rctx.Pulumi.Export(req.GetResourceName()+backupInternal.ComponentMarkerSuffix, sdk.String("true"))
 
 	// Slice 1c expansion — template-aware compute backend provisioning
 	// (design doc §5.3). When deployTo: lambda, the Lambda's 15-min cap
@@ -1157,21 +1137,10 @@ func (p *backupPlugin) ComputeProcess(stdctx context.Context, req *scpluginv1.Co
 // PreDestroy is called for every consumer stack destroy, where it
 // deregisters that consumer (backupInternal.DeregisterUsed), and when the
 // backup component resource itself is being destroyed (operator removes
-// `my-backup` from server.yaml, or destroys the whole parent stack). The engine's reverse-topo order means consumers are
-// destroyed BEFORE the backup — by the time this fires, no tenant row has
-// a live consumer anymore. For a real component, this is where the cron
-// scheduler stops, pending backups flush, S3 writers close. For backup,
-// there is nothing to clean up; log and return.
+// `my-backup` from server.yaml, or destroys the whole parent stack), where
+// it warns that scoped database users are left for the operator.
 func (p *backupPlugin) PreDestroy(ctx context.Context, req *scpluginv1.PreDestroyRequest) (*scpluginv1.PreDestroyResponse, error) {
-	// PeerDialer for the scoped-user peer-invoke delete calls. Same
-	// shape as the ComputeProcess wiring — closes over this plugin's
-	// broker + the PreDestroyRequest.header so each per-tenant delete
-	// opens a fresh SCCore client.
-	reqHeader := req.GetHeader()
-	peerDialer := func(ctx context.Context) (*scPlugin.PeerClient, error) {
-		return scPlugin.NewPeerClient(ctx, p.broker, reqHeader)
-	}
-	if err := backupInternal.PreDestroy(ctx, p.progress, req, peerDialer); err != nil {
+	if err := backupInternal.PreDestroy(ctx, p.progress, req); err != nil {
 		p.progress.Error("pre-destroy", err.Error())
 	}
 	return &scpluginv1.PreDestroyResponse{}, nil

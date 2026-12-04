@@ -4,6 +4,11 @@
 package backup
 
 import (
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	. "github.com/onsi/gomega"
@@ -11,9 +16,6 @@ import (
 	scpluginv1 "github.com/simple-container-com/api/pkg/plugin/proto/v1"
 )
 
-// PreDestroy for the backup is a fire-and-forget log + return. A real
-// component's test would assert on the cleanup side effects — for backup,
-// we just prove the hook is invokable with the Phase 1e v2 request shape.
 func TestPreDestroy_FireAndForget(t *testing.T) {
 	RegisterTestingT(t)
 
@@ -23,84 +25,105 @@ func TestPreDestroy_FireAndForget(t *testing.T) {
 		ResourceType: "sc-backup",
 	}
 
-	err := PreDestroy(t.Context(), pub, req, nil)
+	err := PreDestroy(t.Context(), pub, req)
 	Expect(err).ToNot(HaveOccurred())
 }
 
-// Tier-4: discoverComponentPrefixes walks stack outputs for every
-// `<prefix>-signing-key` key. Covers single + multi-component stacks
-// + the no-opt-in degraded path. Signing-key replaces the former
-// atlas-admin-public-key discriminator — atlasAdmin is no longer
-// exported by this plugin (creds live on the mongodb resource).
-func TestDiscoverComponentPrefixes(t *testing.T) {
-	cases := []struct {
-		name string
-		in   map[string][]byte
-		want int
-	}{
-		{"empty", map[string][]byte{}, 0},
-		{"non-slice-1d stack (no signing-key export)", map[string][]byte{
-			"my-backup-service-url": []byte(`"https://x"`),
-		}, 0},
-		{"single component", map[string][]byte{
-			"my-backup-signing-key": []byte(`"sk"`),
-			"my-backup-service-url": []byte(`"https://x"`),
-		}, 1},
-		{"two components", map[string][]byte{
-			"my-backup-signing-key": []byte(`"sk1"`),
-			"my-other-signing-key":  []byte(`"sk2"`),
-			"my-backup-service-url": []byte(`"https://x"`),
-		}, 2},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := discoverComponentPrefixes(tc.in); len(got) != tc.want {
-				t.Errorf("got %v (len=%d), want len=%d", got, len(got), tc.want)
-			}
-		})
+// mustNotBeCalled fails the test on any request: the component's own
+// destroy holds no operator key and must not call the service.
+func mustNotBeCalled(t *testing.T) (*httptest.Server, *atomic.Int32) {
+	t.Helper()
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		t.Errorf("unexpected %s %s (Authorization %q)", r.Method, r.URL.Path, r.Header.Get("Authorization"))
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &hits
+}
+
+func componentDestroyReq(outputs map[string][]byte) *scpluginv1.PreDestroyRequest {
+	return &scpluginv1.PreDestroyRequest{
+		Header:       &scpluginv1.RequestHeader{StackName: "infra", Environment: "staging"},
+		ResourceType: "sc-backup",
+		StackOutputs: outputs,
 	}
 }
 
-// extractUsernameFromMongoURI is the one pre-slice-1d.5 regression risk
-// — the scoped-user name is parsed out of the service's stored URI, and
-// a subtle URI shape change would silently miss users. Pin the shapes.
-func TestExtractUsernameFromMongoURI(t *testing.T) {
-	cases := map[string]string{
-		"mongodb://backup-forge:pw@h:27017/":         "backup-forge",
-		"mongodb+srv://backup-x:pw@h/?replicaSet=rs": "backup-x",
-		"mongodb://no-at-sign/":                      "",
-		"":                                           "",
-		"postgres://a:b@c":                           "", // not a mongo URI
+func TestPreDestroy_MarkerWarnsAndMakesNoCall(t *testing.T) {
+	srv, hits := mustNotBeCalled(t)
+	pub := scPlugin.NewPublisher(0)
+	err := PreDestroy(t.Context(), pub, componentDestroyReq(map[string][]byte{
+		"my-backup" + ComponentMarkerSuffix: outputJSON("true"),
+		"my-backup-service-url":             outputJSON(srv.URL),
+	}))
+	if err != nil {
+		t.Fatal(err)
 	}
-	for uri, want := range cases {
-		if got := extractUsernameFromMongoURI(uri); got != want {
-			t.Errorf("uri=%q: got %q, want %q", uri, got, want)
+	if hits.Load() != 0 {
+		t.Fatalf("service called %d time(s)", hits.Load())
+	}
+	w := drain(pub, scpluginv1.LogSeverity_LOG_SEVERITY_WARN)
+	if len(w) != 1 || !strings.Contains(w[0], `component "my-backup" are not cleaned up automatically`) || !strings.Contains(w[0], "GET /api/v1/tenants") {
+		t.Fatalf("warnings = %q, want one scoped-user WARN for my-backup", w)
+	}
+}
+
+func TestPreDestroy_LegacyKeyOutputsAreNotUsed(t *testing.T) {
+	const sk, opk = "0123456789abcdef0123456789abcdef-legacy", "fedcba9876543210fedcba9876543210-legacy-op"
+	srv, hits := mustNotBeCalled(t)
+	pub := scPlugin.NewPublisher(0)
+	err := PreDestroy(t.Context(), pub, componentDestroyReq(map[string][]byte{
+		"my-backup-signing-key":  outputJSON(sk),
+		"my-backup-operator-key": outputJSON(opk),
+		"my-backup-service-url":  outputJSON(srv.URL),
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("service called %d time(s) with legacy key outputs present", hits.Load())
+	}
+	w := drain(pub, scpluginv1.LogSeverity_LOG_SEVERITY_WARN)
+	if len(w) != 2 {
+		t.Fatalf("warnings = %q, want the scoped-user WARN and the legacy-key WARN", w)
+	}
+	if !strings.Contains(w[0], `component "my-backup" are not cleaned up automatically`) {
+		t.Errorf("first WARN = %q", w[0])
+	}
+	if !strings.Contains(w[1], "my-backup") || !strings.Contains(w[1], "next provision") || !strings.Contains(w[1], "Rotate signingKey and operatorSigningKey") {
+		t.Errorf("legacy WARN = %q", w[1])
+	}
+	for _, line := range w {
+		if strings.Contains(line, sk) || strings.Contains(line, opk) {
+			t.Errorf("WARN leaks a key value: %q", line)
 		}
 	}
 }
 
-// readStackOutputString handles both the auto.OutputValue wire shape and
-// the older plain-JSON-quoted-string fallback. The second path is live
-// on cores that pre-date the structured wire.
-func TestReadStackOutputString(t *testing.T) {
-	cases := map[string]struct {
-		raw  []byte
-		want string
+func TestDiscoverComponents(t *testing.T) {
+	cases := []struct {
+		name               string
+		in                 map[string][]byte
+		components, legacy []string
 	}{
-		"structured":   {[]byte(`{"value":"hello","secret":false}`), "hello"},
-		"secret-wrap":  {[]byte(`{"value":"shh","secret":true}`), "shh"},
-		"plain-quoted": {[]byte(`"old-core-shape"`), "old-core-shape"},
-		"missing":      {nil, ""},
-		"non-string":   {[]byte(`{"value":42,"secret":false}`), ""},
+		{"empty", map[string][]byte{}, nil, nil},
+		{"service url only", map[string][]byte{"my-backup-service-url": outputJSON("https://x")}, nil, nil},
+		{"marker", map[string][]byte{"my-backup-backup-component": outputJSON("true")}, []string{"my-backup"}, nil},
+		{"legacy only", map[string][]byte{"my-backup-signing-key": outputJSON("sk")}, []string{"my-backup"}, []string{"my-backup"}},
+		{"operator key alone is not a component", map[string][]byte{"my-backup-operator-key": outputJSON("k")}, nil, nil},
+		{"marker and legacy, two components", map[string][]byte{
+			"my-backup-backup-component": outputJSON("true"),
+			"my-backup-signing-key":      outputJSON("sk"),
+			"my-other-backup-component":  outputJSON("true"),
+		}, []string{"my-backup", "my-other"}, []string{"my-backup"}},
 	}
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			outputs := map[string][]byte{}
-			if tc.raw != nil {
-				outputs["k"] = tc.raw
-			}
-			if got := readStackOutputString(outputs, "k"); got != tc.want {
-				t.Errorf("got %q, want %q", got, tc.want)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c, l := discoverComponents(tc.in)
+			if !slices.Equal(c, tc.components) || !slices.Equal(l, tc.legacy) {
+				t.Errorf("got %v / %v, want %v / %v", c, l, tc.components, tc.legacy)
 			}
 		})
 	}

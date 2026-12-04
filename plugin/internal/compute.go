@@ -407,10 +407,8 @@ func (p *Processor) provisionScopedUsers(
 				"driver":   db.driver,
 				"uri":      uri,
 				"database": db.database,
-				// Record the cluster + plugin for PreDestroy's
-				// peer-invoke delete — PreDestroy has no access to
-				// the compute collector so it must read these from
-				// tenant state.
+				// Lets an operator find the scoped user's cluster
+				// from the tenant record.
 				"cluster": db.cluster,
 			},
 		})

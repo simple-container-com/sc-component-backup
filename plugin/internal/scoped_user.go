@@ -102,37 +102,6 @@ func MintScopedUser(ctx context.Context, peer *scPlugin.PeerClient, driver, clus
 	return &result, nil
 }
 
-// DeleteScopedUser asks the driver's owning plugin to remove a
-// previously-minted scoped user. Idempotent — a missing user is a
-// no-op (the owning plugin's handler swallows 404).
-//
-// Called from PreDestroy. On parent-stack destroy the owning plugin's
-// credential cache may be empty (its ComputeProcess doesn't fire on
-// destroy) — the call will fail with a cache-miss error from the
-// owning plugin. PreDestroy swallows all errors; orphan users on
-// isolated-backup-destroy are a documented limitation until
-// mongodb-exports-creds-for-predestroy-peer-invoke follow-up lands.
-func DeleteScopedUser(ctx context.Context, peer *scPlugin.PeerClient, driver, cluster, username string) error {
-	pluginName, ok := PluginForDriver(driver)
-	if !ok {
-		return errors.Errorf("DeleteScopedUser: no plugin wired for driver %q", driver)
-	}
-	if cluster == "" || username == "" {
-		return errors.Errorf("DeleteScopedUser: cluster/username required (got %q, %q)", cluster, username)
-	}
-	payload, err := json.Marshal(map[string]any{
-		"cluster":  cluster,
-		"username": username,
-	})
-	if err != nil {
-		return errors.Wrap(err, "DeleteScopedUser: marshal payload")
-	}
-	if _, err := peer.PluginInvoke(ctx, pluginName, "delete-scoped-user", payload); err != nil {
-		return errors.Wrapf(err, "DeleteScopedUser: peer-invoke %s/delete-scoped-user (cluster=%q, username=%q)", pluginName, cluster, username)
-	}
-	return nil
-}
-
 // pluginOutputOf returns the *api.PluginResourceOutput for a dep name,
 // handling the (name missing) + (Ref wrong type) + (nil Ref) cases.
 // Used by compute.go's readServiceURL to read sibling-published

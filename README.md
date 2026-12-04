@@ -147,10 +147,23 @@ Migrating an existing deployment:
 4. Worker callback tokens are signed with the operator key as well. A Fargate run
    started before the switch reports completion with an old token, gets 401, and shows
    up as a stale run.
-5. PreDestroy signs its operator call with the `<name>-operator-key` stack output,
-   which Provision exports. A component destroyed before one provision with the key
-   still signs with `signingKey`; its call is refused, and scoped-user cleanup is
-   skipped and logged.
+5. Provision exports neither key into the parent stack's outputs. Consumer stacks
+   read and decrypt the parent's outputs, so an exported key, secret-wrapped or not,
+   is readable by every consumer's deployer. Provision exports only `<name>-service-url`
+   and the non-secret marker `<name>-backup-component` = `"true"`.
+
+When the component itself is destroyed, PreDestroy holds no operator key, so it does
+not call the service and does not remove the scoped database users of its tenants.
+It logs a WARN per component instead: list the tenants with an operator token
+(`GET /api/v1/tenants`) and delete their scoped users. Consumer deregistration on a
+consumer stack's destroy is unchanged.
+
+Rotation after upgrading: stacks provisioned by an older plugin carry
+`<name>-signing-key` and `<name>-operator-key` outputs. The plugin never reads them,
+PreDestroy warns while they are present, and the next provision of the parent stack
+removes them. Consumers could read both, so rotate both: `operatorSigningKey` as in
+steps 1 to 3 above, and `signingKey` by replacing its secret, provisioning the parent
+stack, then redeploying each consumer so its tenant token is minted with the new key.
 
 ### Per-tenant signing keys
 
