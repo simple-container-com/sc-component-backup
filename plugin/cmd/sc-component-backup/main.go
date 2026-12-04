@@ -53,6 +53,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -252,8 +253,10 @@ var componentDefaultsJSON = func() []byte {
 		// writing env.BACKUP_ECS_SUBNETS/SECURITY_GROUPS directly —
 		// operator-wins per-key via DeepMergeComponentRaw.
 		"env": map[string]any{
-			"BACKUP_ECS_SUBNETS":         "$$sc:${resource:${name}.subnets-csv}",
-			"BACKUP_ECS_SECURITY_GROUPS": "$$sc:${resource:${name}.security-groups-csv}",
+			"BACKUP_ECS_SUBNETS": "$$sc:${resource:${name}.subnets-csv}",
+			// Transition switch for master-signed tenant tokens.
+			"SERVICE_ACCEPT_LEGACY_TENANT_KEY": "$$sc:${resource:${name}.accept-legacy-tenant-key}",
+			"BACKUP_ECS_SECURITY_GROUPS":       "$$sc:${resource:${name}.security-groups-csv}",
 			// Deterministic ECS resource names — PreProvision lands
 			// them as tpl extensions (main.go:491). scheduler_tick.go
 			// reads them to call ecs.RunTask; without these two the
@@ -502,7 +505,7 @@ func cloudRunDefaults() map[string]any {
 	}
 }
 
-var provisionOnlyFields = []string{"operatorPassword", "schedulerToken", "migrationToken", "notifyToken", "notify", "operatorSigningKey"}
+var provisionOnlyFields = []string{"operatorPassword", "schedulerToken", "migrationToken", "notifyToken", "notify", "operatorSigningKey", "acceptLegacyTenantKey"}
 
 func (p *backupPlugin) Schema(_ context.Context, _ *scpluginv1.SchemaRequest) (*scpluginv1.SchemaResponse, error) {
 	return &scpluginv1.SchemaResponse{
@@ -638,6 +641,8 @@ func (p *backupPlugin) Schema(_ context.Context, _ *scpluginv1.SchemaRequest) (*
 				// Signs operator/scheduler/worker tokens; see
 				// ComponentSecretEnvMap.
 				"operatorSigningKey",
+				// Also accept master-signed tenant tokens. Provision-only.
+				"acceptLegacyTenantKey",
 				// Which consumer environments may register as tenants.
 				// Empty/absent allows all — the pre-filter behaviour.
 				"tenantEnvironments",
@@ -955,7 +960,8 @@ func (p *backupPlugin) PreProvision(stdctx context.Context, req *scpluginv1.PreP
 				// stack's secret names. See [schedulerTickRequest] for
 				// the sentinel-position constraint that makes the
 				// reference in the schedule payload resolve at all.
-				"scheduler-token": backupInternal.SchedulerTokenFromConfig(rawMap),
+				"scheduler-token":          backupInternal.SchedulerTokenFromConfig(rawMap),
+				"accept-legacy-tenant-key": acceptLegacyTenantKey(rawMap),
 			}
 
 			// Self-URL for the Fargate worker's completion callback —
@@ -1228,4 +1234,17 @@ func consumerEnvironment(req *scpluginv1.ComputeProcessRequest, parent *pApi.Par
 		}
 	}
 	return ""
+}
+
+// acceptLegacyTenantKey is "true" unless the operator set acceptLegacyTenantKey: false.
+func acceptLegacyTenantKey(raw map[string]any) string {
+	switch v := raw["acceptLegacyTenantKey"].(type) {
+	case bool:
+		return strconv.FormatBool(v)
+	case string:
+		if b, err := strconv.ParseBool(strings.TrimSpace(v)); err == nil {
+			return strconv.FormatBool(b)
+		}
+	}
+	return "true"
 }
