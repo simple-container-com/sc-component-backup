@@ -215,7 +215,7 @@ var componentDefaultsJSON = func() []byte {
 			"awsRoles": []string{
 				"s3:PutObject", "s3:GetObject", "s3:ListBucket",
 				"s3:DeleteObject", "s3:AbortMultipartUpload",
-				"ecs:RunTask", "iam:PassRole",
+				"ecs:RunTask", "ecs:ListTasks", "iam:PassRole",
 			},
 		},
 		// Only colocated is supported today; fleet-wide uniform setting.
@@ -549,7 +549,7 @@ func (p *backupPlugin) Schema(_ context.Context, _ *scpluginv1.SchemaRequest) (*
 			// the backup Component overlays lambdaRoutingType=function-url
 			// (fixes the APIGW stage-prefix doubling that bit slice 1c's
 			// smoke), lambdaSchedules (1-min scheduler tick → ecs.RunTask),
-			// and awsRoles (ecs:RunTask + iam:PassRole + ec2:Describe* so
+			// and awsRoles (ecs:RunTask + ecs:ListTasks + iam:PassRole + ec2:Describe* so
 			// the Lambda can fire Fargate one-shot backup tasks).
 			//
 			// Needs sc-plugin-aws ≥ v2026.11.12-90d5f1b (the overlay-side

@@ -6,6 +6,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"os"
 	"strings"
 	"time"
@@ -226,3 +227,35 @@ func RunWorkerTask(ctx context.Context, ecsCli EcsClient, cfg *FargateDispatchCo
 // long dump (default 90m); claims identify the run + tenant so the
 // internal complete handler can trust the row the worker reports on.
 type MintWorkerJWTFn func(runID, tenantStack string, ttl time.Duration) (string, error)
+
+// scheduledTaskInFlight reports whether ECS already has a live worker
+// task started by the scheduler for this tenant (PROVISIONING, PENDING
+// or RUNNING — ListTasks' default desired status covers them).
+//
+// Fail-open: if ECS cannot be asked (missing ecs:ListTasks, throttling,
+// client build failure) it logs and reports false. The run-table guards
+// still apply, and failing closed would stop every scheduled backup on
+// a stack whose IAM has not caught up with this check.
+func scheduledTaskInFlight(ctx context.Context, factory func(context.Context, *FargateDispatchConfig) (EcsClient, error), cfg *FargateDispatchConfig, tenantStack string) (string, bool) {
+	if factory == nil {
+		factory = NewEcsClientFromEnv
+	}
+	cli, err := factory(ctx, cfg)
+	if err != nil {
+		slog.WarnContext(ctx, "scheduler tick: in-flight task check skipped", "tenant", tenantStack, "err", err)
+		return "", false
+	}
+	out, err := cli.ListTasks(ctx, &ecs.ListTasksInput{
+		Cluster:    aws.String(cfg.Cluster),
+		StartedBy:  aws.String("schedule:" + tenantStack),
+		MaxResults: aws.Int32(1),
+	})
+	if err != nil {
+		slog.WarnContext(ctx, "scheduler tick: in-flight task check failed", "tenant", tenantStack, "err", err)
+		return "", false
+	}
+	if out == nil || len(out.TaskArns) == 0 {
+		return "", false
+	}
+	return out.TaskArns[0], true
+}

@@ -56,6 +56,7 @@ import (
 // as an interface so tests can supply a fake without any AWS network.
 type EcsClient interface {
 	RunTask(ctx context.Context, params *ecs.RunTaskInput, optFns ...func(*ecs.Options)) (*ecs.RunTaskOutput, error)
+	ListTasks(ctx context.Context, params *ecs.ListTasksInput, optFns ...func(*ecs.Options)) (*ecs.ListTasksOutput, error)
 }
 
 // SchedulerTickConfig captures the handler's dependencies. In production
@@ -243,6 +244,22 @@ func NewSchedulerTickHandler(cfg SchedulerTickConfig) http.Handler {
 					skipped = append(skipped, map[string]string{
 						"tenantStack": t.StackName,
 						"reason":      why,
+					})
+					continue
+				}
+			}
+			// Ask ECS, not just the run table. The table is replicated
+			// per Lambda instance with no read-your-write, so a tick on
+			// another instance can miss a run row written seconds ago
+			// and dump the same tenant again. A worker task is global.
+			// Once per tenant, before any resource is dispatched: the
+			// StartedBy tag is per tenant, so checking per resource
+			// would make a tenant's first dump block its second.
+			if !force {
+				if arn, busy := scheduledTaskInFlight(ctx, cfg.EcsFactory, fcfg, t.StackName); busy {
+					skipped = append(skipped, map[string]string{
+						"tenantStack": t.StackName,
+						"reason":      "a scheduled worker task is already running (" + arn + ")",
 					})
 					continue
 				}
