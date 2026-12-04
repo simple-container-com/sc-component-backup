@@ -106,7 +106,7 @@ func drain(pub *scPlugin.Publisher, sev scpluginv1.LogSeverity) []string {
 }
 
 func preDestroy(ctx context.Context, pub *scPlugin.Publisher, req *scpluginv1.PreDestroyRequest) error {
-	return PreDestroy(ctx, pub, req, nil)
+	return PreDestroy(ctx, pub, req)
 }
 
 func TestPreDestroy_DeregistersConsumerWithTokenForThatStackOnly(t *testing.T) {
