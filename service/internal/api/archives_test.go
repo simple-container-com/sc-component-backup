@@ -4,6 +4,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -190,5 +191,37 @@ func TestArchives_UnknownEngine_GenericHint(t *testing.T) {
 	resp := decodeArchives(t, rr)
 	if resp.Restore.Command == "" {
 		t.Errorf("restore.command empty for unknown engine")
+	}
+}
+
+// TestArchives_ExpiredArchiveKeptByIsEmptyArrayNotNull — an archive past
+// the retention window has no keep reason. The SPA reads
+// kept_by.length, so the wire value must be [] — null crashed the page.
+func TestArchives_ExpiredArchiveKeptByIsEmptyArrayNotNull(t *testing.T) {
+	ctx := context.Background()
+	tenants := tenant.NewInMemoryStore()
+	_ = tenants.Upsert(ctx, tenant.Record{StackName: "old-stack"})
+	runs := scheduler.NewInMemoryRunStore()
+	now := time.Now().UTC()
+	for i, age := range []time.Duration{time.Hour, 30 * 24 * time.Hour} {
+		finished := now.Add(-age)
+		_ = runs.PutBackup(ctx, fmtRun("run-"+string(rune('a'+i)), "old-stack", finished, 1024,
+			"old-stack/"+finished.Format("2006/01/02/15-04-05")+".archive.gz", backup.StatusSucceeded))
+	}
+	projects := project.NewInMemoryStore()
+	_, _ = projects.Create(ctx, project.Config{Name: "old-stack", Engine: "mongodb-atlas", Retention: project.Retention{Days: 7}})
+
+	cfg := &ArchivesConfig{Tenants: tenants, Runs: runs, Projects: projects}
+	rr := httptest.NewRecorder()
+	archivesRouter(cfg).ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/v1/projects/old-stack/archives", nil))
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("want 200, got %d", rr.Code)
+	}
+	if bytes.Contains(rr.Body.Bytes(), []byte(`"kept_by":null`)) {
+		t.Fatalf("kept_by serialised as null: %s", rr.Body.String())
+	}
+	if !bytes.Contains(rr.Body.Bytes(), []byte(`"kept_by":[]`)) {
+		t.Fatalf("expected an expired archive with kept_by []: %s", rr.Body.String())
 	}
 }
