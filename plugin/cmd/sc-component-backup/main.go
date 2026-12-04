@@ -1018,6 +1018,17 @@ func (p *backupPlugin) PreProvision(stdctx context.Context, req *scpluginv1.PreP
 //
 // Retry policy per sc-components-platform design doc §P3 push-model
 // operational contract: see plugin/internal/compute.go.
+// processorConfig carries the header's project_name into every tenant token
+// the processor mints; it is empty against an older SC core.
+func (p *backupPlugin) processorConfig(req *scpluginv1.ComputeProcessRequest, peerDialer func(context.Context) (*scPlugin.PeerClient, error), clientCfg map[string]any) backupInternal.ProcessorConfig {
+	return backupInternal.ProcessorConfig{
+		Progress:     p.progress,
+		PeerDialer:   peerDialer,
+		ConsumerUses: backupInternal.UsesFromClientDescriptor(clientCfg),
+		Project:      req.GetHeader().GetProjectName(),
+	}
+}
+
 func (p *backupPlugin) ComputeProcess(stdctx context.Context, req *scpluginv1.ComputeProcessRequest) (resp *scpluginv1.ComputeProcessResponse, err error) {
 	rctx, err := runtime.NewContext(stdctx, req.GetHeader(), runtime.WithLocalEngineFallback(p.progress))
 	if err != nil {
@@ -1104,11 +1115,7 @@ func (p *backupPlugin) ComputeProcess(stdctx context.Context, req *scpluginv1.Co
 	if cErr != nil {
 		p.progress.Warn("compute-process", "client descriptor decode: "+cErr.Error())
 	}
-	processor := backupInternal.NewProcessor(backupInternal.ProcessorConfig{
-		Progress:     p.progress,
-		PeerDialer:   peerDialer,
-		ConsumerUses: backupInternal.UsesFromClientDescriptor(clientCfg),
-	})
+	processor := backupInternal.NewProcessor(p.processorConfig(req, peerDialer, clientCfg))
 
 	// Seed the plugin's collector from `ComputeProcessRequest.compute_env_vars`
 	// (api PR #611, released in api v2026.11.59). SC core's sidecar packs the

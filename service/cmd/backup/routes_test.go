@@ -40,12 +40,13 @@ func stubHandlers(t *testing.T) apiHandlers {
 func mintHS(t *testing.T, key, op string) string {
 	t.Helper()
 	if op == api.OpRegister || op == api.OpDeregister {
-		key = tkDerive(key, "consumer-a")
+		key = pkDerive(key, "project-a")
 	}
 	now := time.Now()
 	tok, err := jwt.NewWithClaims(jwt.SigningMethodHS256, &api.Claims{
-		Op:     op,
-		Tenant: "consumer-a",
+		Op:      op,
+		Tenant:  "consumer-a",
+		Project: "project-a",
 		RegisteredClaims: jwt.RegisteredClaims{
 			IssuedAt:  jwt.NewNumericDate(now),
 			ExpiresAt: jwt.NewNumericDate(now.Add(time.Minute)),

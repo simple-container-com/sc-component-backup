@@ -52,6 +52,12 @@ func TenantDeregister(tenants tenant.Store) http.Handler {
 			http.Error(w, `{"error":"tenant not found"}`, http.StatusNotFound)
 			return
 		}
+		if !tenantProjectAllowed(w, c, rec.Project) {
+			return
+		}
+		if rec.Project == "" {
+			rec.Project = c.bindProject()
+		}
 		for i := range rec.Resources {
 			rec.Resources[i].Connection = connectionIdentifiers(rec.Resources[i].Connection)
 		}

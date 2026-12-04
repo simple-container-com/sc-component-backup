@@ -63,7 +63,7 @@ func DeregisterUsed(ctx context.Context, publisher *scPlugin.Publisher, req *scp
 			publisher.Info("pre-destroy", fmt.Sprintf("%s is false on %q: %q stays registered", DeregisterOnDestroyKey, name, stack))
 			continue
 		}
-		status, err := deregisterOne(ctx, stack, u, raw)
+		status, err := deregisterOne(ctx, stack, req.GetHeader().GetProjectName(), u, raw)
 		switch {
 		case err != nil:
 			publisher.Warn("pre-destroy", fmt.Sprintf("deregister %q from %q failed, destroy continues: %v", stack, name, err))
@@ -119,19 +119,21 @@ func deregisterServiceURL(u *scpluginv1.PreDestroyUsedResource, _ map[string]any
 
 // mintDeregisterJWT carries the consumer stack as both tenant and sub; the
 // service accepts it for that tenant only.
-func mintDeregisterJWT(signingKey, stack string, lifetime time.Duration) (string, error) {
+func mintDeregisterJWT(signingKey, stack, project string, lifetime time.Duration) (string, error) {
 	now := time.Now().UTC()
-	return jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+	claims := jwt.MapClaims{
 		"op":     "deregister",
 		"tenant": stack,
 		"sub":    stack,
 		"iat":    now.Unix(),
 		"nbf":    now.Unix(),
 		"exp":    now.Add(lifetime).Unix(),
-	}).SignedString([]byte(signingKey))
+	}
+	withProject(claims, project)
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(signingKey))
 }
 
-func deregisterOne(ctx context.Context, stack string, u *scpluginv1.PreDestroyUsedResource, raw map[string]any) (int, error) {
+func deregisterOne(ctx context.Context, stack, project string, u *scpluginv1.PreDestroyUsedResource, raw map[string]any) (int, error) {
 	if stack == "" {
 		return 0, errors.New("no consumer stack name on the request")
 	}
@@ -143,7 +145,7 @@ func deregisterOne(ctx context.Context, stack string, u *scpluginv1.PreDestroyUs
 	if err != nil {
 		return 0, err
 	}
-	token, err := mintDeregisterJWT(signingKey, stack, deregisterJWTTTL)
+	token, err := mintDeregisterJWT(signingKey, stack, project, deregisterJWTTTL)
 	if err != nil {
 		return 0, errors.Wrap(err, "mint the deregistration JWT")
 	}

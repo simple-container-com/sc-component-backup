@@ -34,6 +34,11 @@ type Record struct {
 	IntervalMinutes int  `bson:"intervalMinutes,omitempty" json:"intervalMinutes,omitempty"`
 	SoftDeleted     bool `bson:"softDeleted,omitempty" json:"softDeleted,omitempty"`
 
+	// Project is the SC project this tenant is bound to: the project claim
+	// of its first tenant op signed with a project key. Set only by the
+	// service, kept across soft delete, removed with the row on hard delete.
+	Project string `bson:"project,omitempty" json:"project,omitempty"`
+
 	// PendingResources is request-only: the consumer's uses: entries the
 	// plugin had not seen yet (SC core walks uses: in map order). Existing
 	// resources of those clusters are kept. Never stored.
