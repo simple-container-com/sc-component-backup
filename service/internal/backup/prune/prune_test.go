@@ -213,7 +213,7 @@ func TestProject_SharedKeyIsKeptWhileAnyRowWantsIt(t *testing.T) {
 }
 
 func TestParseMode(t *testing.T) {
-	for in, want := range map[string]Mode{"": ModeDryRun, "garbage": ModeDryRun, "enforce": ModeEnforce, "ENFORCE": ModeEnforce, "off": ModeOff, "dry-run": ModeDryRun} {
+	for in, want := range map[string]Mode{"": ModeEnforce, "garbage": ModeDryRun, "enforce": ModeEnforce, "ENFORCE": ModeEnforce, "off": ModeOff, "dry-run": ModeDryRun} {
 		if got := ParseMode(in); got != want {
 			t.Errorf("ParseMode(%q)=%s want %s", in, got, want)
 		}
