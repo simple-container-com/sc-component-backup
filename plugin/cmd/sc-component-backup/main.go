@@ -1022,10 +1022,11 @@ func (p *backupPlugin) PreProvision(stdctx context.Context, req *scpluginv1.PreP
 // the processor mints; it is empty against an older SC core.
 func (p *backupPlugin) processorConfig(req *scpluginv1.ComputeProcessRequest, peerDialer func(context.Context) (*scPlugin.PeerClient, error), clientCfg map[string]any) backupInternal.ProcessorConfig {
 	return backupInternal.ProcessorConfig{
-		Progress:     p.progress,
-		PeerDialer:   peerDialer,
-		ConsumerUses: backupInternal.UsesFromClientDescriptor(clientCfg),
-		Project:      req.GetHeader().GetProjectName(),
+		Progress:      p.progress,
+		PeerDialer:    peerDialer,
+		ConsumerUses:  backupInternal.UsesFromClientDescriptor(clientCfg),
+		Project:       req.GetHeader().GetProjectName(),
+		ResolveSecret: backupInternal.NewSecretResolver(req.GetHeader()),
 	}
 }
 
