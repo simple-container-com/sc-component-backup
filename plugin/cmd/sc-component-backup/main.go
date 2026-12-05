@@ -508,7 +508,7 @@ func cloudRunDefaults() map[string]any {
 	}
 }
 
-var provisionOnlyFields = []string{"operatorPassword", "schedulerToken", "migrationToken", "notifyToken", "notify", "operatorSigningKey", "acceptLegacyTenantKey"}
+var provisionOnlyFields = []string{"operatorPassword", "schedulerToken", "migrationToken", "notifyToken", "notify", "operatorSigningKey", "acceptLegacyTenantKey", "signingKey"}
 
 func (p *backupPlugin) Schema(_ context.Context, _ *scpluginv1.SchemaRequest) (*scpluginv1.SchemaResponse, error) {
 	return &scpluginv1.SchemaResponse{
