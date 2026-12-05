@@ -32,6 +32,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/ecs"
 	ecstypes "github.com/aws/aws-sdk-go-v2/service/ecs/types"
 
+	"github.com/simple-container-com/sc-component-backup/service/internal/backup/notify"
 	"github.com/simple-container-com/sc-component-backup/service/internal/backup/project"
 	"github.com/simple-container-com/sc-component-backup/service/internal/backup/scheduler"
 	"github.com/simple-container-com/sc-component-backup/service/internal/tenant"
@@ -95,6 +96,15 @@ type SchedulerTickConfig struct {
 	Ecs EcsClient
 	// Now is injected for tests; defaults to time.Now.
 	Now func() time.Time
+
+	// Events announces reclaimed-run events from the watchdog sweep
+	// below. Nil is "notifications off".
+	Events notify.Publisher
+
+	// StuckRunCutoff is how long a non-terminal run may sit before the
+	// watchdog reclaims it as failed. Zero takes the watchdog's own
+	// default (2 h). Exposed mainly so tests can pin it.
+	StuckRunCutoff time.Duration
 
 	// ReplicationTick drives go-embedb's background replication loops
 	// once, synchronously. Wired to [ferretdb.FerretDB.TickNow] when
@@ -186,6 +196,42 @@ func NewSchedulerTickHandler(cfg SchedulerTickConfig) http.Handler {
 					"err", err)
 			}
 			repCancel()
+		}
+
+		// Reclaim runs whose worker never reported, BEFORE deciding who
+		// is due.
+		//
+		// Ordering is load-bearing twice over. A row stuck in `running`
+		// is what inFlightRun reads to suppress a tenant's next dispatch,
+		// so sweeping first means a tenant whose worker died gets backed
+		// up on THIS tick instead of the next one. And the sweep is what
+		// announces the failure at all: the worker that crashed, was
+		// OOM-killed, or lost its callback credential posts nothing, so
+		// without this the only trace is a row that spins in the SPA
+		// forever.
+		//
+		// On the tick rather than at cold start, which is where it used
+		// to be and why it almost never ran: an idle Lambda fleet
+		// cold-starts rarely, so a hung run could go unreported for days
+		// while the one sweep that would have caught it waited for a
+		// container restart. EventBridge fires this route every minute.
+		//
+		// Never fatal, same as the replication tick above: a sweep that
+		// cannot read the run store must not stop the fleet from being
+		// backed up. ReconcileStuckRuns logs its own failures and
+		// returns a count.
+		if cfg.Runs != nil {
+			swept := scheduler.ReconcileStuckRuns(ctx, scheduler.WatchdogConfig{
+				Runs:   cfg.Runs,
+				Log:    slog.Default(),
+				Events: cfg.Events,
+				Now:    cfg.Now().UTC(),
+				Cutoff: cfg.StuckRunCutoff,
+			})
+			if swept > 0 {
+				slog.WarnContext(ctx, "scheduler tick: reclaimed stuck runs",
+					"count", swept)
+			}
 		}
 
 		// One dispatch path, shared with Run Now.

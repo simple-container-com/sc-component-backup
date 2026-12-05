@@ -296,89 +296,19 @@ func (s *Scheduler) RunOnce(ctx context.Context, tenantStack, resourceName, trig
 
 // publishBackupOutcome emits the terminal status to the notifier.
 //
-// This is the hook, and the terminal status write is where it belongs:
-// the outcome is known exactly once here, which makes the event an EDGE
-// by construction. The alerts.Synthesizer is NOT the hook — it is
-// level-triggered and only runs on a SPA GET, so it can describe a
-// failure but can never be the thing that announces one.
+// This is the hook for the IN-PROCESS path, and the terminal status
+// write is where it belongs: the outcome is known exactly once here,
+// which makes the event an EDGE by construction. The alerts.Synthesizer
+// is NOT the hook — it is level-triggered and only runs on a SPA GET, so
+// it can describe a failure but can never be the thing that announces
+// one.
 //
-// Errors are logged, never returned. A backup that succeeded must not
-// be reported as failed because Telegram was slow, and a backup that
-// failed has already failed — turning a notification error into a
-// second failure would only obscure the first. The log line is the
-// operator's trail, and the notifier's own delivery rows are the
-// durable record of what happened after this POST.
+// The event shape itself lives in notify.PublishBackupOutcome, shared
+// with the Fargate completion callback and the watchdog. Three paths
+// reach a terminal status; a copy of this logic per path is how one
+// failure mode gets a different message from another.
 func (s *Scheduler) publishBackupOutcome(ctx context.Context, run backup.BackupRun) {
-	if !s.events.Enabled() {
-		return
-	}
-
-	var kind, severity, title string
-	switch run.Status {
-	case backup.StatusFailed:
-		kind, severity = notify.KindBackupFailed, notify.SeverityError
-		title = fmt.Sprintf("Backup failed: %s/%s", run.TenantStack, run.ResourceName)
-	case backup.StatusCancelled:
-		// A cancellation is usually deliberate (an operator pressed
-		// cancel, or the Lambda hit its deadline), so it is a warning
-		// rather than an error — but it is still actionable, which is
-		// why it is not info. See the severity note in notify/events.go.
-		kind, severity = notify.KindBackupCancelled, notify.SeverityWarning
-		title = fmt.Sprintf("Backup cancelled: %s/%s", run.TenantStack, run.ResourceName)
-	case backup.StatusSucceeded:
-		// Emitted at info, which every channel's default minSeverity
-		// (warning) drops. That is intended: an operator who wants a
-		// green heartbeat lowers one channel's minimum, and everyone
-		// else is not paged about success.
-		kind, severity = notify.KindBackupSucceeded, notify.SeverityInfo
-		title = fmt.Sprintf("Backup succeeded: %s/%s", run.TenantStack, run.ResourceName)
-	default:
-		// Not a terminal status — nothing to announce.
-		return
-	}
-
-	ev := notify.Event{
-		ID:       notify.BackupRunEventID(run.ID, kind),
-		Source:   run.TenantStack,
-		Kind:     kind,
-		Severity: severity,
-		Subject:  run.TenantStack + "/" + run.ResourceName,
-		Title:    title,
-		Body:     backupEventBody(run),
-		URL:      s.events.RunLink("/#/runs/" + run.ID),
-		At:       run.FinishedAt,
-		Labels: map[string]string{
-			"tenant":   run.TenantStack,
-			"resource": run.ResourceName,
-			"driver":   run.Driver,
-			"runId":    run.ID,
-		},
-	}
-	if err := s.events.Publish(ctx, ev); err != nil {
-		s.log.Error("publish backup outcome", "err", err, "runId", run.ID, "kind", kind)
-	}
-}
-
-// backupEventBody renders the human-readable half of the message.
-func backupEventBody(run backup.BackupRun) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "driver: %s\n", run.Driver)
-	if !run.StartedAt.IsZero() && !run.FinishedAt.IsZero() {
-		fmt.Fprintf(&b, "duration: %s\n", run.FinishedAt.Sub(run.StartedAt).Round(time.Second))
-	}
-	if run.TriggerSource != "" {
-		fmt.Fprintf(&b, "trigger: %s\n", run.TriggerSource)
-	}
-	if run.SizeBytes > 0 {
-		fmt.Fprintf(&b, "size: %d bytes\n", run.SizeBytes)
-	}
-	if run.Error != "" {
-		// Already truncated to 512 at the status write; repeated here
-		// because the operator reading a Telegram message has no other
-		// view of it.
-		fmt.Fprintf(&b, "error: %s\n", run.Error)
-	}
-	return b.String()
+	notify.PublishBackupOutcome(ctx, s.events, s.log, run)
 }
 
 // RunRestore streams a stored archive through the driver's Restore

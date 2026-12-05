@@ -6,6 +6,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/simple-container-com/sc-component-backup/service/internal/backup"
+	"github.com/simple-container-com/sc-component-backup/service/internal/backup/notify"
 	"github.com/simple-container-com/sc-component-backup/service/internal/backup/prune"
 	"github.com/simple-container-com/sc-component-backup/service/internal/backup/scheduler"
 )
@@ -24,6 +26,22 @@ type InternalRunCompleteConfig struct {
 	// PruneMode is off | dry-run | enforce (see prune.ParseMode).
 	PruneMode prune.Mode
 	Runs      scheduler.RunStore
+
+	// Events announces the terminal outcome to sc-component-notifier.
+	//
+	// Nil is a legitimate "notifications off" — but nil is also what
+	// this handler had for its whole life while the in-process path
+	// published, and THAT is the gap this field closes. The Fargate
+	// worker is the production path for any dump big enough to outlive
+	// a Lambda, so every failure of every large database flipped a row
+	// to `failed` here and told nobody, while the feature looked wired:
+	// the publisher existed, the token was minted, the URL resolved,
+	// and the single call site using them was the one an operator was
+	// already watching.
+	Events notify.Publisher
+
+	// Log is where a publish failure is recorded. Nil → slog.Default().
+	Log *slog.Logger
 }
 
 // InternalRunCompleteRequest is the body the Fargate worker POSTs on
@@ -113,6 +131,35 @@ func InternalRunComplete(cfg InternalRunCompleteConfig) http.Handler {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]string{"run_id": run.ID, "status": string(run.Status)})
+
+		// Announce the outcome. This is the Fargate half of "a failed
+		// backup notifies" — the in-process path has published since the
+		// notifier shipped; this path had not, which made the whole
+		// feature silent for exactly the dumps big enough to need a
+		// worker.
+		//
+		// After the response, and after the status write, for the same
+		// two reasons the prune below is: the row must be persisted
+		// before anything announces it (an event about a state nobody
+		// wrote sends the operator looking for a failed run the SPA
+		// still shows as running), and the worker should not wait out a
+		// publish timeout for a callback it has already completed.
+		// Inline rather than in a goroutine — Lambda freezes the
+		// container the moment the handler returns, so a deferred
+		// publish silently never happens. WithoutCancel because
+		// net/http may cancel the request context once the response is
+		// written.
+		//
+		// The event id is derived from (runID, kind), so the worker
+		// retrying a callback it already made cannot double-notify:
+		// the second call hits the already-terminal branch above and
+		// returns before reaching here, and even if it did not, the
+		// notifier dedupes the id for 24h.
+		if cfg.Events != nil {
+			nctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 20*time.Second)
+			defer cancel()
+			notify.PublishBackupOutcome(nctx, cfg.Events, cfg.Log, run)
+		}
 
 		// Retention runs here, inside the invocation: Lambda freezes the
 		// container the moment the handler returns, so a goroutine would
