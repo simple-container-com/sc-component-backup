@@ -530,14 +530,25 @@ MUTATIONS = [
      '^(TestPreDestroy_DeregistersConsumerWithTokenForThatStackOnly)$', 1),
 
     ("tenantkey", 'compute ignores the header project', PLG_MAIN, PLG_CMD_PKG,
-     'Project:      req.GetHeader().GetProjectName(),',
-     'Project:      "",',
+     'Project:       req.GetHeader().GetProjectName(),',
+     'Project:       "",',
      '^(TestProcessorConfig_ProjectFromHeader)$', 1),
 
     ("tenantkey", 'deregister ignores the header project', 'plugin/internal/deregister.go', PLUGIN_PKG,
-     'deregisterOne(ctx, stack, req.GetHeader().GetProjectName(), u, raw)',
-     'deregisterOne(ctx, stack, "", u, raw)',
+     'deregisterOne(ctx, stack, req.GetHeader().GetProjectName(), u, raw, NewSecretResolver(req.GetHeader()))',
+     'deregisterOne(ctx, stack, "", u, raw, NewSecretResolver(req.GetHeader()))',
      '^(TestPreDestroy_DeregistersConsumerWithTokenForThatStackOnly)$', 1),
+    # ------------------------------------------------------- project key
+    ("projectkey", "project key resolved but not used", "plugin/internal/project_key.go", PLUGIN_PKG,
+     "if v, ok := resolve(ctx, ProjectKeyRef(resName, project)); ok {",
+     "if v, ok := resolve(ctx, ProjectKeyRef(resName, project)); ok && false {",
+     "TestTenantSigningKey_UsesProjectKeyWhenCoreHasIt", 1),
+
+    ("projectkey", "deregister ignores the project key", "plugin/internal/deregister.go", PLUGIN_PKG,
+     "\tsigningKey, _ = TenantSigningKey(ctx, resolve, u.GetResourceName(), project, signingKey)\n",
+     "\t_, _ = TenantSigningKey(ctx, resolve, u.GetResourceName(), project, signingKey)\n",
+     "TestTenantSigningKey_UsesProjectKeyWhenCoreHasIt", 1),
+
 ]
 
 TEST_FILE_PREFIXES = (
