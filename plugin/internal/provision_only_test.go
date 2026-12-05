@@ -32,6 +32,9 @@ func (noopMocks) NewResource(a sdk.MockResourceArgs) (string, resource.PropertyM
 
 const provisionOnlyTestKey = "test-signing-key"
 
+// testResolve is the core's ResolveSecret for a test; nil means an older core.
+var testResolve ResolveSecretFunc
+
 // runConsumerProcess drives Process the way runtime.ResourceInputForComputeProcess
 // hands it component_raw, with a Cloud SQL Postgres sibling discovered.
 func runConsumerProcess(t *testing.T, raw map[string]any) (body string, bearer string, col pApi.ComputeContextCollector) {
@@ -68,7 +71,7 @@ func runConsumerProcessAs(t *testing.T, raw map[string]any, project string) (bod
 		StackParams: &api.StackParams{StackName: "app--staging", Environment: "staging"},
 	}
 	err := sdk.RunErr(func(ctx *sdk.Context) error {
-		_, perr := NewProcessor(ProcessorConfig{HTTPClient: srv.Client(), Project: project}).Process(ctx, api.Stack{}, input, col, pApi.ProvisionParams{})
+		_, perr := NewProcessor(ProcessorConfig{HTTPClient: srv.Client(), Project: project, ResolveSecret: testResolve}).Process(ctx, api.Stack{}, input, col, pApi.ProvisionParams{})
 		return perr
 	}, sdk.WithMocks("project", "stack", noopMocks{}))
 	if err != nil {
@@ -138,5 +141,37 @@ func TestProcess_RegisterTokenCarriesProject(t *testing.T) {
 		if project != "" && got != project {
 			t.Errorf("token project=%q, want %q", got, project)
 		}
+	}
+}
+
+// Core strips signingKey from a consumer's view (provision-only): the project
+// key signs, and a project without one fails naming the secret to seal.
+func TestProcess_ConsumerWithoutSigningKey(t *testing.T) {
+	const projectKey = "the-project-key-for-app-0123456789abcdef"
+	testResolve = func(_ context.Context, ref string) (string, bool) {
+		if ref == "my-backup-project-key--app" {
+			return projectKey, true
+		}
+		return "", false
+	}
+	t.Cleanup(func() { testResolve = nil })
+
+	_, bearer, _ := runConsumerProcessAs(t, map[string]any{}, "app")
+	if _, err := jwt.Parse(bearer, func(*jwt.Token) (any, error) { return []byte(projectKey), nil }, jwt.WithValidMethods([]string{"HS256"})); err != nil {
+		t.Fatalf("register token not signed with the project key: %v", err)
+	}
+
+	input := api.ResourceInput{
+		Descriptor:  &api.ResourceDescriptor{Type: "sc-backup", Name: "my-backup", Config: api.Config{Config: map[string]any{"_test_service_url": "http://127.0.0.1:1"}}},
+		StackParams: &api.StackParams{StackName: "app--staging", Environment: "staging"},
+	}
+	col := pApi.NewComputeContextCollector(context.Background(), logger.New(), "app--staging", "staging")
+	var procErr error
+	_ = sdk.RunErr(func(ctx *sdk.Context) error {
+		_, procErr = NewProcessor(ProcessorConfig{Project: "other", ResolveSecret: testResolve}).Process(ctx, api.Stack{}, input, col, pApi.ProvisionParams{})
+		return nil
+	}, sdk.WithMocks("project", "stack", noopMocks{}))
+	if procErr == nil || !strings.Contains(procErr.Error(), `"my-backup-project-key--other"`) {
+		t.Errorf("project without a key: err = %v, want it to name the project key", procErr)
 	}
 }
