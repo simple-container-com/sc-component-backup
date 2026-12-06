@@ -114,6 +114,15 @@ MONGOX = "service/internal/mongox/notprimary.go"
 META_PKG = "./internal/backup/meta/"
 S3_STORAGE = "service/internal/backup/storage/s3.go"
 SVC_MAIN = "service/cmd/backup/main.go"
+# The two publish paths that made alerting silent (design doc §7, P0
+# "make the existing pipe real"). The Fargate callback flipped a row to
+# `failed` and told nobody; the watchdog rewrote a hung row to
+# `cancelled` and told nobody. Both are mutated below in the two ways
+# they can regress — the behaviour, and the wire in main.go that nothing
+# else observes.
+RUN_COMPLETE = "service/internal/api/internal_run_complete.go"
+WATCHDOG = "service/internal/backup/scheduler/watchdog.go"
+SCHED_PKG = "./internal/backup/scheduler/"
 
 # plugin/ files
 PLG_MAIN = "plugin/cmd/sc-component-backup/main.go"
@@ -549,6 +558,79 @@ MUTATIONS = [
      "\t_, _ = TenantSigningKey(ctx, resolve, u.GetResourceName(), project, signingKey)\n",
      "TestTenantSigningKey_UsesProjectKeyWhenCoreHasIt", 1),
 
+    # ---------------------------------------------------------- notify-wire
+    # The two gaps from docs/design/alerting-and-notifications.md §7
+    # ("make the existing pipe real"). Both were the SAME shape of bug
+    # and neither was visible to any test that existed:
+    #
+    #   gap 1 — api.InternalRunComplete, the Fargate worker's exit
+    #           callback, flipped a run to `failed` and published
+    #           nothing. The in-process path published, so the feature
+    #           looked wired; the Fargate path is the production path
+    #           for any dump big enough to outlive a Lambda, so every
+    #           failure of every LARGE database was silent.
+    #
+    #   gap 2 — scheduler.ReconcileStuckRuns marked a hung `running`
+    #           row `cancelled` (severity warning, reads as "somebody
+    #           pressed cancel") instead of `failed`, published
+    #           nothing, and ran only at cold start — which on an idle
+    #           Lambda fleet is nearly never.
+    #
+    # The last two entries are the ones that matter most and are the
+    # least obvious. Every handler-level test of these paths builds its
+    # OWN config with a fake publisher in it, so all of them pass with
+    # main.go setting `Events` on neither handler — exactly the state
+    # this slice found the service in. Only the binary wire test
+    # (service/cmd/backup/notify_wire_test.go) boots the real process
+    # and watches the real socket, which is the same reason
+    # version_wire_test.go exists.
+
+    ("notify-wire", "fargate callback publishes nothing", RUN_COMPLETE, API_PKG,
+     "\t\tif cfg.Events != nil {\n",
+     "\t\tif false && cfg.Events != nil {\n",
+     "^TestInternalRunComplete_FailedPublishesBackupFailed$", 1),
+
+    ("notify-wire", "watchdog cancels instead of failing", WATCHDOG, SCHED_PKG,
+     "row.Status = backup.StatusFailed",
+     "row.Status = backup.StatusCancelled",
+     "^TestReconcileStuckRuns_MarksOldRunningAsFailed$", 1),
+
+    ("notify-wire", "watchdog reclaims silently", WATCHDOG, SCHED_PKG,
+     "\t\tnotify.PublishBackupOutcome(ctx, cfg.Events, log, row)\n",
+     "",
+     "^TestReconcileStuckRuns_PublishesBackupFailed$", 1),
+
+    # The sweep back where it used to be: startup only. Removing the
+    # whole per-tick block rather than just its Events field, because
+    # the regression that shipped was the sweep not running here at all.
+    ("notify-wire", "tick no longer sweeps stuck runs", TICK, API_PKG,
+     "\t\tif cfg.Runs != nil {\n\t\t\tswept := scheduler.ReconcileStuckRuns",
+     "\t\tif false && cfg.Runs != nil {\n\t\t\tswept := scheduler.ReconcileStuckRuns",
+     "^TestSchedulerTick_SweepsAndAnnouncesStuckRuns$", 1),
+
+    # ...and the sweep running but announcing nothing, which is the
+    # pre-slice behaviour exactly: the row stops spinning in the SPA,
+    # which looks like resolution.
+    ("notify-wire", "tick sweeps without announcing", TICK, API_PKG,
+     "\t\t\t\tEvents: cfg.Events,\n",
+     "",
+     "^TestSchedulerTick_SweepsAndAnnouncesStuckRuns$", 1),
+
+    ("notify-wire", "main wires the callback without a publisher", SVC_MAIN, SVC_CMD_PKG,
+     "Events: eventPublisher, Log: logger,\n",
+     "Log: logger,\n",
+     "^TestBinaryPublishesWorkerCallbackFailureToTheNotifier$", 1),
+
+    ("notify-wire", "main wires the tick without a publisher", SVC_MAIN, SVC_CMD_PKG,
+     "\t\t\tEvents: eventPublisher,\n",
+     "",
+     "^TestBinaryPublishesWatchdogSweepFromTheSchedulerTick$", 1),
+
+    ("notify-wire", "main wires the startup sweep without a publisher", SVC_MAIN, SVC_CMD_PKG,
+     "\t\tEvents: eventPublisher,\n\t\tNow:    time.Now().UTC(),\n",
+     "\t\tNow:    time.Now().UTC(),\n",
+     "^TestBinaryPublishesWatchdogSweepAtStartup$", 1),
+
 ]
 
 TEST_FILE_PREFIXES = (
@@ -558,6 +640,10 @@ TEST_FILE_PREFIXES = (
     "migration_test.go:",
     "main_test.go:",
     "version_wire_test.go:",
+    "notify_wire_test.go:",
+    "internal_run_complete_notify_test.go:",
+    "scheduler_tick_watchdog_test.go:",
+    "watchdog_test.go:",
     "s3_pagination_test.go:",
     "project_key_test.go:", "tenant_binding_test.go:", "project_key_wire_test.go:",
     "deregister_test.go:", "provision_only_test.go:", "project_test.go:",

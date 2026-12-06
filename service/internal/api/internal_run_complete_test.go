@@ -41,9 +41,16 @@ func doComplete(t *testing.T, store scheduler.RunStore, id, body string) *httpte
 
 func doCompleteAs(t *testing.T, store scheduler.RunStore, id, body string, claims *Claims) *httptest.ResponseRecorder {
 	t.Helper()
+	return doCompleteWith(t, InternalRunCompleteConfig{Runs: store}, id, body, claims)
+}
+
+// doCompleteWith is the same request with the handler's full config
+// exposed — the notification tests need to inject a publisher.
+func doCompleteWith(t *testing.T, cfg InternalRunCompleteConfig, id, body string, claims *Claims) *httptest.ResponseRecorder {
+	t.Helper()
 	r := chi.NewRouter()
 	r.Method(http.MethodPost, "/api/v1/internal/runs/{id}/complete",
-		InternalRunComplete(InternalRunCompleteConfig{Runs: store}))
+		InternalRunComplete(cfg))
 	rr := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/internal/runs/"+id+"/complete", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")

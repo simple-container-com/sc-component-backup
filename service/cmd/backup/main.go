@@ -348,7 +348,21 @@ func main() {
 	// fires — the SPA then shows a permanent spinner. Cutoff is 2 ×
 	// BackupTimeout so an honest slow run never gets reclassified.
 	// Best-effort: failures log + continue.
-	if n := scheduler.ReconcileStuckRuns(context.Background(), metaStore.Runs(), logger, time.Now().UTC(), 0); n > 0 {
+	//
+	// This sweep is now the SECOND line of defence, not the only one:
+	// the scheduler tick runs the same sweep every minute (see
+	// SchedulerTickConfig.Events below). It used to be the only call
+	// site, which is why a hung worker could go unreported for days —
+	// an idle fleet cold-starts rarely, so the one sweep that would
+	// have caught it was waiting for a container restart. Keeping it
+	// here still earns its place: it reclaims rows on a stack whose
+	// EventBridge rule is misconfigured or disabled.
+	if n := scheduler.ReconcileStuckRuns(context.Background(), scheduler.WatchdogConfig{
+		Runs:   metaStore.Runs(),
+		Log:    logger,
+		Events: eventPublisher,
+		Now:    time.Now().UTC(),
+	}); n > 0 {
 		logger.Info("startup watchdog reclassified stuck runs", "count", n)
 	}
 
@@ -457,9 +471,13 @@ func main() {
 		// long-lived hosts (see api.DispatchModeFromEnv).
 		BackupNow: api.NewBackupNowHandler(backupNowCfg),
 		// The Fargate worker's completion callback, op=worker with the
-		// run id as subject.
+		// run id as subject. Events is the gap-1 wire: without it this
+		// path flips a row to `failed` and tells nobody, which made
+		// alerting silent for exactly the dumps big enough to need a
+		// worker.
 		RunComplete: api.InternalRunComplete(api.InternalRunCompleteConfig{
 			Runs: metaStore.Runs(), Pruner: pruner, PruneMode: pruneMode,
+			Events: eventPublisher, Log: logger,
 		}),
 		Restore:       api.NewRestoreHandler(sch, metaStore.Runs()),
 		RestoreStatus: api.NewRestoreStatusHandler(metaStore.Runs()),
@@ -476,6 +494,11 @@ func main() {
 			AgentURL:     backupNowCfg.AgentURL,
 			PathTemplate: "",
 			Sch:          sch,
+			// Events carries two jobs on this route: the per-tick stuck-run
+			// sweep announces each run it reclaims (gap 2 — a worker that
+			// crashed posts no callback, so this is the ONLY thing that can
+			// report it).
+			Events: eventPublisher,
 			// Nil on a non-goembedb stack; the handler skips it.
 			ReplicationTick: replicationTick,
 		}),

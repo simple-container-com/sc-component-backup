@@ -123,12 +123,24 @@ func TestPublishBackupOutcomeSeverityMapping(t *testing.T) {
 
 // The body is what the operator actually reads in Telegram; they have
 // no other view of the error text from there.
+//
+// Calls notify.BackupEventBody directly: the renderer moved into the
+// notify package when the Fargate callback and the watchdog became the
+// second and third things that need it. Three copies of this shape is
+// how one message comes to name the archive and another does not.
 func TestBackupEventBodyCarriesTheDiagnosis(t *testing.T) {
 	run := finishedRun(backup.StatusFailed)
 	run.Error = "mongodump: connection refused"
-	body := backupEventBody(run)
+	run.S3Path = "s3://archives/forge-baas/mongo/2026-11-23.archive.gz"
+	body := notify.BackupEventBody(run)
 
-	for _, want := range []string{"driver: mongodb", "duration: 1m30s", "trigger: schedule", "size: 4096", "connection refused"} {
+	for _, want := range []string{
+		"driver: mongodb", "duration: 1m30s", "trigger: schedule", "size: 4096",
+		// The archive key, so an operator can fetch the dump straight
+		// from the message without going through the SPA.
+		"archive: s3://archives/forge-baas/mongo/2026-11-23.archive.gz",
+		"connection refused",
+	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("body does not mention %q:\n%s", want, body)
 		}
