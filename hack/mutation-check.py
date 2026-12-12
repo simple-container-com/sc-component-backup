@@ -622,8 +622,8 @@ MUTATIONS = [
      "^TestBinaryPublishesWorkerCallbackFailureToTheNotifier$", 1),
 
     ("notify-wire", "main wires the tick without a publisher", SVC_MAIN, SVC_CMD_PKG,
-     "\t\t\tEvents: eventPublisher,\n",
-     "",
+     "\t\tEvents: eventPublisher,\n\t\t// Nil on a non-goembedb stack",
+     "\t\t// Nil on a non-goembedb stack",
      "^TestBinaryPublishesWatchdogSweepFromTheSchedulerTick$", 1),
 
     ("notify-wire", "main wires the startup sweep without a publisher", SVC_MAIN, SVC_CMD_PKG,
