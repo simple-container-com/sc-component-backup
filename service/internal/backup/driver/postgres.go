@@ -35,6 +35,19 @@ var pgManagedDBs = map[string]struct{}{
 	"cloudsqladmin":     {},
 }
 
+// pgOperatorSchemas are schemas the Zalando postgres-operator (Spilo) installs
+// into every database it creates, owned by the superuser. An app-scoped role
+// can read them (so pg_dump includes them) but cannot drop them, so a
+// `pg_restore --clean` of such a dump dies on "permission denied for schema".
+// They hold monitoring helpers, not application data, so keep them out of the
+// archive. A pattern matching no schema is a no-op for pg_dump.
+var pgOperatorSchemas = []string{"metric_helpers", "user_management"}
+
+// pgOperatorExtensions are the extensions Spilo preinstalls the same way, for
+// the same reason: `DROP EXTENSION` in a --clean restore needs ownership the
+// app role does not have ("must be owner of extension set_user").
+var pgOperatorExtensions = []string{"set_user", "pg_stat_statements", "pg_stat_kcache"}
+
 // pgPassParams names the libpq query parameters propagated from the URI
 // into the conninfo string. Anything outside this list is ignored —
 // unknown params break libpq. Matches the Python reference's _PASS_PARAMS.
@@ -107,13 +120,7 @@ func (p *PostgresDriver) Dump(ctx context.Context, conn ConnectionSpec, out io.W
 		return err
 	}
 	// --file omitted → pg_dump writes to stdout.
-	args := []string{
-		"--format=custom",
-		"--compress=6",
-		"--no-password",
-		"--dbname=" + ci,
-	}
-	cmd := exec.CommandContext(ctx, "pg_dump", args...)
+	cmd := exec.CommandContext(ctx, "pg_dump", pgDumpArgs(ci)...)
 	cmd.Env = env
 	var stderr bytes.Buffer
 	cmd.Stdout = out
@@ -123,6 +130,23 @@ func (p *PostgresDriver) Dump(ctx context.Context, conn ConnectionSpec, out io.W
 			redact(tailStderr(stderr.Bytes()), secretsFromConn(conn)))
 	}
 	return nil
+}
+
+// pgDumpArgs is the pg_dump command line for the conninfo ci.
+func pgDumpArgs(ci string) []string {
+	args := []string{
+		"--format=custom",
+		"--compress=6",
+		"--no-password",
+		"--dbname=" + ci,
+	}
+	for _, schema := range pgOperatorSchemas {
+		args = append(args, "--exclude-schema="+schema)
+	}
+	for _, ext := range pgOperatorExtensions {
+		args = append(args, "--exclude-extension="+ext)
+	}
+	return args
 }
 
 // Restore streams a pg_restore from in. The archive must be the shape
