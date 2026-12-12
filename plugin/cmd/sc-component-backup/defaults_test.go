@@ -279,3 +279,39 @@ func parseRateExpression(expr string) (time.Duration, error) {
 
 	return time.Duration(n) * unit, nil
 }
+
+func TestComponentDefaults_KubernetesOverlay(t *testing.T) {
+	defaults := decodeDefaults(t)
+	byTemplate := defaults[templateDefaultsKey].(map[string]any)
+	overlay := byTemplate["k3s-cloudrun"].(map[string]any)
+	for _, key := range []string{"maxMemory", "timeout", "storage", "worker", "cloudrun"} {
+		if v, found := overlay[key]; !found || v != nil {
+			t.Errorf("Lambda-only key %q is not deleted: %#v", key, v)
+		}
+	}
+	extras := overlay["cloudExtras"].(map[string]any)
+	for _, key := range []string{"lambdaRoutingType", "lambdaSchedules", "awsRoles"} {
+		if v, found := extras[key]; !found || v != nil {
+			t.Errorf("AWS-only cloudExtras key %q is not deleted: %#v", key, v)
+		}
+	}
+	env := overlay["env"].(map[string]any)
+	for _, key := range []string{"BACKUP_ECS_SUBNETS", "BACKUP_ECS_SECURITY_GROUPS", "BACKUP_ECS_CLUSTER_NAME", "BACKUP_ECS_TASK_FAMILY", "GOEMBEDB_S3_BUCKET"} {
+		if v, found := env[key]; !found || v != nil {
+			t.Errorf("AWS-only env %q is not deleted: %#v", key, v)
+		}
+	}
+	for key, want := range map[string]string{
+		"STORAGE_TYPE": "filesystem", "STORAGE_PATH": "/data/objects",
+		"GOEMBEDB_SQLITE_DIR": "/data/goembedb", "LOCAL_DEBUG": "true", "BACKUP_TICK_INTERVAL": "2m",
+	} {
+		if got := env[key]; got != want {
+			t.Errorf("env[%q] = %#v, want %q", key, got, want)
+		}
+	}
+	volumes := overlay["volumes"].([]any)
+	volume := volumes[0].(map[string]any)
+	if volume["mountPath"] != "/data" || volume["storageClassName"] != "local-path" {
+		t.Fatalf("k3s data volume = %#v", volume)
+	}
+}

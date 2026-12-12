@@ -332,6 +332,25 @@ var componentDefaultsJSON = func() []byte {
 		// template by name.
 		"deployTo": "lambda",
 	}
+	// On a Kubernetes template the Lambda/Fargate defaults above are wrong:
+	// there is no AWS bucket, ECS cluster, IAM role or EventBridge rule. The
+	// service keeps its metadata in go-embedb (SQLite) and the dump archives on a
+	// persistent volume (or an S3-compatible bucket the operator points
+	// STORAGE_* at), dumps in-process, and drains its schedule from an in-process
+	// ticker. Applied by SC core on top of the base defaults when `deployTo`
+	// resolves to one of these template types; an explicit null removes a base
+	// key. The operator's own config still wins over all of it.
+	kubeDefaults := kubernetesTemplateDefaults()
+	// k3s ships exactly one storage class, local-path. SC's own fallback
+	// (standard-rwo) is GKE's and would leave the claim Pending forever here.
+	k3sDefaults := kubernetesTemplateDefaults()
+	k3sDefaults["volumes"] = []any{
+		map[string]any{"name": "data", "mountPath": "/data", "storage": "5Gi", "accessModes": []any{"ReadWriteOnce"}, "storageClassName": "local-path"},
+	}
+	defaults[templateDefaultsKey] = map[string]any{
+		"k3s-cloudrun":        k3sDefaults,
+		"kubernetes-cloudrun": kubeDefaults,
+	}
 	// The image this plugin version's service ships as. Omitted for an
 	// unstamped build so the operator gets SC's "image required" rather
 	// than a pull of `:dev` that does not exist — see [defaultImage].
@@ -347,6 +366,59 @@ var componentDefaultsJSON = func() []byte {
 	}
 	return b
 }()
+
+// kubernetesTemplateDefaults is the overlay for a k3s-cloudrun /
+// kubernetes-cloudrun template, expressed against the base defaults (null =
+// delete the base key).
+//
+//   - RWO volume at /data holds go-embedb's SQLite and, by default, the archives.
+//     One replica, and a rollout that stops the old pod before starting the new
+//     one (maxSurge 0): a ReadWriteOnce claim cannot be mounted by two pods.
+//   - BACKUP_ECS_*: with no cluster name the service dumps in-process
+//     (DispatchModeFromEnv), which is the only mode off AWS. They must be absent,
+//     not empty-but-defined, so the base defaults are deleted rather than blanked.
+//   - STORAGE_TYPE=filesystem by default; point STORAGE_TYPE/ENDPOINT/BUCKET at an
+//     S3-compatible bucket (secrets via `secrets:`) to archive off the cluster.
+//   - LOCAL_DEBUG=true: outside Lambda the SDK serves plain HTTP only with it.
+//   - BACKUP_TICK_INTERVAL: nothing external calls /api/v1/scheduler/tick here.
+func kubernetesTemplateDefaults() map[string]any {
+	return map[string]any{
+		"maxMemory": nil,
+		"timeout":   nil,
+		"storage":   nil,
+		"worker":    nil,
+		"cloudrun":  nil,
+		"cloudExtras": map[string]any{
+			"lambdaRoutingType": nil,
+			"lambdaSchedules":   nil,
+			"awsRoles":          nil,
+			"rollingUpdate":     map[string]any{"maxSurge": 0, "maxUnavailable": 1},
+		},
+		"port":            8080,
+		"replicas":        1,
+		"imagePullPolicy": "IfNotPresent",
+		"volumes": []any{
+			map[string]any{"name": "data", "mountPath": "/data", "storage": "5Gi", "accessModes": []any{"ReadWriteOnce"}},
+		},
+		"env": map[string]any{
+			"BACKUP_ECS_SUBNETS":          nil,
+			"BACKUP_ECS_SECURITY_GROUPS":  nil,
+			"BACKUP_ECS_CLUSTER_NAME":     nil,
+			"BACKUP_ECS_TASK_FAMILY":      nil,
+			"BACKUP_ECS_ASSIGN_PUBLIC_IP": nil,
+			"GOEMBEDB_S3_BUCKET":          nil,
+			"STORAGE_TYPE":                "filesystem",
+			"STORAGE_PATH":                "/data/objects",
+			"GOEMBEDB_SQLITE_DIR":         "/data/goembedb",
+			"LOCAL_DEBUG":                 "true",
+			"BACKUP_TICK_INTERVAL":        "2m",
+		},
+	}
+}
+
+// templateDefaultsKey is SC core's pApi.ComponentTemplateDefaultsKey, spelled
+// out so this plugin still builds against an api release that predates it.
+const templateDefaultsKey = "templateDefaults"
 
 // imageRepo is the Docker Hub repository this plugin's service image is
 // published to. Kept beside [defaultImage] because the two are a pair:
@@ -578,7 +650,10 @@ func (p *backupPlugin) Schema(_ context.Context, _ *scpluginv1.SchemaRequest) (*
 			// advisory today (slice 1e.4g schema) + translate to env on
 			// the dispatched service in slice 1e.4g.2.
 			backupApi.ResourceType: {Values: []string{
-				"image", "env", "ingressRoutes", "imagePullSecretRef", "cloudExtras",
+				"image", "env", "secrets", "ingressRoutes", "imagePullSecretRef", "cloudExtras",
+				// Kubernetes workload shape (k3s-cloudrun / kubernetes-cloudrun).
+				"port", "replicas", "command", "args", "resources", "volumes",
+				"readinessProbe", "livenessProbe", "startupProbe", "imagePullPolicy",
 				"worker", "storage", "metadata", "operatorPassword",
 				// Where to publish operator-relevant events, and the
 				// credential to present. Both must be allowlisted or
@@ -660,6 +735,10 @@ func (p *backupPlugin) Schema(_ context.Context, _ *scpluginv1.SchemaRequest) (*
 				// private IP. sc-plugin-gcp does not publish either to
 				// consumers, so Postgres discovery needs them here.
 				"cloudSqlInstances", "cloudSqlPrivateIp",
+				// Optional kubeconfig for a short-lived kubectl port-forward during
+				// ComputeProcess tenant registration on ClusterIP-only k8s deploys.
+				// Not in ComponentProvisionOnlyFields: ComputeProcess must read it.
+				"registrationKubeconfig",
 				// Removed in Tier-4 (sc-components-plugin-peer-invoke):
 				//   - databases: discovery is auto now (slice 1d.7, api v2026.11.59)
 				//   - atlasAdmin: creds live on the mongodb resource;

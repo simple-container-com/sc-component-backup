@@ -320,8 +320,9 @@ func main() {
 
 	// Publisher for sc-component-notifier. NOTIFY_URL/NOTIFY_TOKEN are
 	// landed by this component's plugin from the operator's `notify:`
-	// block; both absent means notifications are off and NewEmitter
-	// returns a no-op.
+	// block. A component consuming the notifier through `uses:` receives
+	// SC_NOTIFY_URL/SC_NOTIFY_TOKEN instead; those are the fallback. Both
+	// absent means notifications are off and NewEmitter returns a no-op.
 	//
 	// A construction error is FATAL on purpose. It only happens when
 	// the wiring is half-done — a URL with no token (every event would
@@ -330,9 +331,10 @@ func main() {
 	// an operator was relying on being paged. A deploy that fails here
 	// is strictly better than a service that runs with its alerting
 	// silently dead.
+	notifyURL, notifyToken := notifyWiringFromEnv()
 	eventPublisher, err := notify.NewEmitter(notify.EmitterConfig{
-		BaseURL: os.Getenv("NOTIFY_URL"),
-		Token:   os.Getenv("NOTIFY_TOKEN"),
+		BaseURL: notifyURL,
+		Token:   notifyToken,
 		SelfURL: os.Getenv("BACKUP_AGENT_URL"),
 		Log:     logger,
 	})
@@ -462,6 +464,23 @@ func main() {
 		api.TenantsDelete(api.TenantsDeleteConfig{Tenants: metaStore.Tenants(), Runs: metaStore.Runs(), Archive: archiveStore}),
 		api.TenantDeregister(metaStore.Tenants()),
 	)
+	schedulerTick := api.NewSchedulerTickHandler(api.SchedulerTickConfig{
+		Tenants:      metaStore.Tenants(),
+		Runs:         metaStore.Runs(),
+		Projects:     metaStore.Projects(),
+		MintWorker:   backupNowCfg.MintWorker,
+		AgentURL:     backupNowCfg.AgentURL,
+		PathTemplate: "",
+		Sch:          sch,
+		// Events carries two jobs on this route: the per-tick stuck-run
+		// sweep announces each run it reclaims (gap 2 — a worker that
+		// crashed posts no callback, so this is the ONLY thing that can
+		// report it).
+		Events: eventPublisher,
+		// Nil on a non-goembedb stack; the handler skips it.
+		ReplicationTick: replicationTick,
+	})
+
 	mountAPI(router, keys, apiHandlers{
 		Register:      api.TenantsRegister(metaStore.Tenants()),
 		TenantsList:   api.TenantsList(metaStore.Tenants()),
@@ -486,22 +505,7 @@ func main() {
 		// let a Fargate worker report completion, without which every
 		// tenant stays due forever and the tick dumps the whole fleet on
 		// every fire.
-		SchedulerTick: api.NewSchedulerTickHandler(api.SchedulerTickConfig{
-			Tenants:      metaStore.Tenants(),
-			Runs:         metaStore.Runs(),
-			Projects:     metaStore.Projects(),
-			MintWorker:   backupNowCfg.MintWorker,
-			AgentURL:     backupNowCfg.AgentURL,
-			PathTemplate: "",
-			Sch:          sch,
-			// Events carries two jobs on this route: the per-tick stuck-run
-			// sweep announces each run it reclaims (gap 2 — a worker that
-			// crashed posts no callback, so this is the ONLY thing that can
-			// report it).
-			Events: eventPublisher,
-			// Nil on a non-goembedb stack; the handler skips it.
-			ReplicationTick: replicationTick,
-		}),
+		SchedulerTick:   schedulerTick,
 		Meta:            http.HandlerFunc(metaCfg.Meta),
 		Overview:        http.HandlerFunc(overviewCfg.Overview),
 		Project:         http.HandlerFunc(projectsCfg.Project),
@@ -607,6 +611,16 @@ func main() {
 	// (the vanilla handler path). Outside Lambda — LOCAL_DEBUG=true or
 	// just missing the env — it falls back to net/http on :PORT.
 	slog.Info("starting service (sdkservice bridge)", "port", port)
+	// A long-lived process (a Kubernetes pod) has no EventBridge or Cloud
+	// Scheduler to call the tick; BACKUP_TICK_INTERVAL makes it call itself.
+	// Off by default: Lambda freezes background goroutines between requests.
+	if every, terr := api.TickIntervalFromEnv(os.Getenv); terr != nil {
+		slog.Error("BACKUP_TICK_INTERVAL is invalid", "err", terr)
+		os.Exit(2)
+	} else if every > 0 {
+		go api.RunSchedulerTicker(ctx, every, schedulerTick)
+	}
+
 	svc, err := sdkservice.New(ctx, sdkservice.WithVanillaHandler(router))
 	if err != nil {
 		slog.Error("sdkservice init failed", "err", fmt.Sprintf("%v", err))

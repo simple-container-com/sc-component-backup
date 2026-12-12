@@ -129,3 +129,57 @@ func TestPostgresTenantResource_PublishedConnectionName(t *testing.T) {
 		t.Fatal("a malformed published name must fail")
 	}
 }
+
+// k8sPostgresEnv is what api's HelmPostgresOperatorComputeProcessor emits for a
+// uses: consumer (compute_proc_postgres.go, appendUsesPostgresResourceContext).
+func k8sPostgresEnv() *fakeCollector {
+	const typ = "kubernetes-helm-postgres-operator"
+	v := func(n, val string) pApi.ComputeEnvVariable {
+		return pApi.ComputeEnvVariable{Name: n, Value: val, ResourceName: "pg", ResourceType: typ, StackName: "infra"}
+	}
+	return &fakeCollector{
+		plain: []pApi.ComputeEnvVariable{
+			v("POSTGRES_USERNAME", "app"), v("POSTGRES_DATABASE", "app"),
+			v("POSTGRES_HOST", "pg--staging.default.svc.cluster.local"), v("POSTGRES_PORT", "5432"),
+		},
+		secret: []pApi.ComputeEnvVariable{v("POSTGRES_PASSWORD", "s3cret"), v("PGSSLMODE", "require")},
+	}
+}
+
+func TestDiscover_K8sPostgresOperator(t *testing.T) {
+	got := discoverDatabasesFromCollector(k8sPostgresEnv())
+	if len(got) != 1 {
+		t.Fatalf("got %+v", got)
+	}
+	d := got[0]
+	if d.driver != "postgres" || d.host != "pg--staging.default.svc.cluster.local" || d.port != "5432" || d.sslmode != "require" || d.cluster != "pg" {
+		t.Fatalf("got %+v", d)
+	}
+}
+
+func TestProvisionScopedUsers_K8sPostgresHostConnection(t *testing.T) {
+	p := NewProcessor(ProcessorConfig{})
+	// No cloudSqlInstances: a host-reachable database needs no connection name.
+	got, err := p.provisionScopedUsers(context.Background(), "svc", k8sPostgresEnv(), map[string]any{})
+	if err != nil || len(got) != 1 {
+		t.Fatalf("got %+v err=%v", got, err)
+	}
+	c := got[0].Connection
+	if c["host"] != "pg--staging.default.svc.cluster.local" || c["port"] != "5432" || c["user"] != "app" ||
+		c["password"] != "s3cret" || c["database"] != "app" || c["sslmode"] != "require" || c["instance"] != "" {
+		t.Fatalf("connection %+v", c)
+	}
+}
+
+// On a preview the password is an unresolved Pulumi output, so the env is
+// absent entirely and nothing is discovered rather than registering a tenant
+// with an empty credential.
+func TestDiscover_K8sPostgresOperatorWithoutPasswordRegistersNothing(t *testing.T) {
+	col := k8sPostgresEnv()
+	col.secret = nil
+	p := NewProcessor(ProcessorConfig{})
+	got, err := p.provisionScopedUsers(context.Background(), "svc", col, map[string]any{})
+	if err == nil && len(got) != 0 {
+		t.Fatalf("registered %+v", got)
+	}
+}

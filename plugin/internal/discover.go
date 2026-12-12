@@ -51,6 +51,14 @@ type discoveredDB struct {
 	// instance is POSTGRES_INSTANCE_CONNECTION_NAME when sc-plugin-gcp
 	// publishes it (project:region:instance).
 	instance string
+
+	// Postgres on Kubernetes (the Zalando operator): the in-cluster Service
+	// the consumer's POSTGRES_HOST/PORT point at, and the sslmode it requires.
+	// The backup service runs in the same cluster, so it dials the Service
+	// directly instead of going through a Cloud SQL connector.
+	host    string
+	port    string
+	sslmode string
 }
 
 // gcpCloudSQLPostgresType is the resource type sc-plugin-gcp stamps on
@@ -58,6 +66,12 @@ type discoveredDB struct {
 // consumer. Discovery keys on it so an AWS consumer's env (or anything
 // else that happens to set POSTGRES_*) is never picked up.
 const gcpCloudSQLPostgresType = "gcp-cloudsql-postgres"
+
+// k8sPostgresOperatorType is the resource type SC core stamps on the
+// POSTGRES_* env its Zalando postgres-operator compute processor emits
+// (kubernetes.HelmPostgresOperatorComputeProcessor). Unlike Cloud SQL the host
+// is a reachable in-cluster Service, so no connection name is needed.
+const k8sPostgresOperatorType = "kubernetes-helm-postgres-operator"
 
 // discoverDatabasesFromCollector walks the consumer's accumulated env
 // vars (both plain + secret) and returns one `discoveredDB` per
@@ -127,6 +141,23 @@ func discoverDatabasesFromCollector(collector pApi.ComputeContextCollector) []di
 			password: byName["POSTGRES_PASSWORD"],
 			cluster:  byResource["POSTGRES_USERNAME"],
 			instance: byName["POSTGRES_INSTANCE_CONNECTION_NAME"],
+		})
+	}
+	// SC core's kubernetes-helm-postgres-operator: POSTGRES_USERNAME/DATABASE/
+	// HOST/PORT, secret POSTGRES_PASSWORD and PGSSLMODE. Same single-resource
+	// rule as above. The password is a Pulumi output, so on a preview it is empty
+	// and the database is skipped until the real apply.
+	if byType["POSTGRES_USERNAME"] == k8sPostgresOperatorType && byName["POSTGRES_USERNAME"] != "" &&
+		byName["POSTGRES_HOST"] != "" && byResource["POSTGRES_HOST"] == pgRes && pgConsistent {
+		out = append(out, discoveredDB{
+			driver:   "postgres",
+			database: byName["POSTGRES_DATABASE"],
+			user:     byName["POSTGRES_USERNAME"],
+			password: byName["POSTGRES_PASSWORD"],
+			cluster:  pgRes,
+			host:     byName["POSTGRES_HOST"],
+			port:     byName["POSTGRES_PORT"],
+			sslmode:  byName["PGSSLMODE"],
 		})
 	}
 	// MySQL: follow-up when a database plugin emits it.

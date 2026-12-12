@@ -139,3 +139,11 @@ func buildMetaStore(ctx context.Context, archive storage.Store) (meta.Store, err
 	}
 	return meta.NewFromConfig(ctx, cfg, archive)
 }
+
+// notifyWiringFromEnv accepts both the explicit notify:/notifyToken component
+// wiring and the SC_-prefixed pair injected when this component consumes an
+// sc-notifier sibling through uses:. Explicit component config wins.
+func notifyWiringFromEnv() (string, string) {
+	return envOr("NOTIFY_URL", os.Getenv("SC_NOTIFY_URL")),
+		envOr("NOTIFY_TOKEN", os.Getenv("SC_NOTIFY_TOKEN"))
+}
