@@ -436,6 +436,9 @@ func specFromConnection(conn map[string]string) driver.ConnectionSpec {
 		Password: conn["password"],
 		Database: conn["database"],
 		TLSCAPem: conn["tls_ca_pem"],
+		// Host-form tenants (a database reachable in-cluster) pin libpq's
+		// sslmode; Cloud SQL tenants leave it empty and the driver forces it.
+		SSLMode: conn["sslmode"],
 		// Cloud SQL tenants registered from GCP carry the instance
 		// connection name instead of a reachable host.
 		CloudSQLInstance:  conn["instance"],

@@ -42,6 +42,9 @@ var cloudSQLInstanceRe = regexp.MustCompile(`^[a-z0-9.:-]+:[a-z0-9-]+:[a-z0-9-]+
 // the credential is incomplete: registering a tenant that can never be
 // reached would only show up later as a failed backup.
 func postgresTenantResource(db discoveredDB, consumerStack string, instances map[string]string, privateIP bool) (TenantResource, error) {
+	if db.host != "" {
+		return postgresHostTenantResource(db, consumerStack)
+	}
 	inst, ok := instances[db.cluster]
 	if !ok && db.instance != "" {
 		inst, ok = db.instance, true
@@ -74,4 +77,32 @@ func postgresTenantResource(db discoveredDB, consumerStack string, instances map
 func CloudSQLPrivateIPFromConfig(raw map[string]any) bool {
 	v, _ := raw["cloudSqlPrivateIp"].(bool)
 	return v
+}
+
+// postgresHostTenantResource is the tenant row for a Postgres the backup service
+// reaches by host and port (the Zalando operator's in-cluster Service), as
+// opposed to a Cloud SQL instance reached through the connector. Same credential
+// choice as the Cloud SQL variant: the consumer's own role, which owns its
+// objects and so can both dump and `pg_restore --clean`.
+func postgresHostTenantResource(db discoveredDB, consumerStack string) (TenantResource, error) {
+	if db.user == "" || db.password == "" || db.database == "" {
+		return TenantResource{}, errors.Errorf("postgres %q used by %q: POSTGRES_USERNAME/POSTGRES_PASSWORD/POSTGRES_DATABASE incomplete in the consumer env", db.cluster, consumerStack)
+	}
+	port := db.port
+	if port == "" {
+		port = "5432"
+	}
+	conn := map[string]string{
+		"driver":   "postgres",
+		"host":     db.host,
+		"port":     port,
+		"user":     db.user,
+		"password": db.password,
+		"database": db.database,
+		"cluster":  db.cluster,
+	}
+	if db.sslmode != "" {
+		conn["sslmode"] = db.sslmode
+	}
+	return TenantResource{Type: "postgres", Name: consumerStack, Connection: conn}, nil
 }

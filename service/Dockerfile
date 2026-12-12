@@ -115,7 +115,7 @@ COPY build/ca/ /etc/pki/ca-trust/source/anchors/
 # pg_dump / pg_restore, mariadb-dump / mariadb. Lambda's provided:al2023
 # base has yum/dnf but no DB clients; install:
 #   - mongodb-database-tools (prebuilt tarball from MongoDB)
-#   - postgresql15 client (al2023 default repo)
+#   - postgresql18 client (PG 18 server compatibility)
 #   - mariadb client (al2023 default repo)
 #
 # Image size cost: ~90 MB (dominated by mongodb-database-tools). mongodump
@@ -123,7 +123,7 @@ COPY build/ca/ /etc/pki/ca-trust/source/anchors/
 # prod should wire checksum verification once the bundle flips to a
 # vendored artefact under build/tools/.
 ARG MONGO_TOOLS_VERSION=100.20.1
-RUN dnf install -y tar gzip postgresql15 mariadb105 \
+RUN dnf install -y tar gzip postgresql18 mariadb105 \
     && dnf clean all && rm -rf /var/cache/dnf \
     && curl -fsSL -o /tmp/mdbt.tgz \
          "https://fastdl.mongodb.org/tools/db/mongodb-database-tools-amazon2023-x86_64-${MONGO_TOOLS_VERSION}.tgz" \

@@ -201,12 +201,17 @@ func (p *Processor) Process(ctx *sdk.Context, _ api.Stack, input api.ResourceInp
 		return &api.ResourceOutput{Ref: sdk.String(fmt.Sprintf("backup-compute:%s:%s", resType, resName)).ToStringOutput()}, nil
 	}
 
-	if err := p.pushRegister(ctx.Context(), serviceURL, tenantToken, record); err != nil {
+	registrationURL, closeTunnel, err := registrationURLForCompute(ctx.Context(), rawCfg, serviceURL)
+	if err != nil {
+		return nil, errors.Wrapf(err, "component %q registration", resName)
+	}
+	defer closeTunnel()
+	if err := p.pushRegister(ctx.Context(), registrationURL, tenantToken, record); err != nil {
 		// The consumer's deploy fails, with a diagnosable error naming
 		// the component as the blocker (per §P3 non-silent-skip rule).
 		return nil, errors.Wrapf(err,
 			"component %q unreachable after %d attempts (check the component service is live at %s; or remove the component from client.yaml uses: if intentionally torn down)",
-			resName, maxAttempts, serviceURL)
+			resName, maxAttempts, registrationURL)
 	}
 
 	// On success, inject BACKUP_AGENT_URL (plain) + BACKUP_TOKEN (secret,
