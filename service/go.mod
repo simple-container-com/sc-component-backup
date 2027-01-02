@@ -19,9 +19,9 @@ go 1.27.3
 // (20261123155907) is not the commit's (20261123133627).
 //
 // The repo is PRIVATE, so CI needs credentials to fetch it. They come
-// from this repo's own SC registry (`.sc/secrets.yaml`, decrypted with
-// the single org-level SC_CONFIG) and reach the Docker build as a
-// buildx secret mount — see service/Dockerfile and README.md §Storage.
+// from the `GO_EMBEDB_DEPLOY_KEY` repository secret and reach the Docker
+// build as a buildx secret mount — see service/Dockerfile and
+// README.md §Storage.
 replace github.com/FerretDB/FerretDB => github.com/simple-container-com/go-embedb v0.0.0-20261209173447-16146f94f5fd
 
 require (

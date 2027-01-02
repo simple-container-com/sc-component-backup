@@ -249,8 +249,7 @@ sc-component-backup/
                    router. Embedded React SPA via `//go:embed all:dist`.
                    MongoDB tenant store. Published to Dockerhub as
                    `simplecontainer/sc-component-backup:<CalVer>` by
-                   the release workflow when `DOCKERHUB_USERNAME` +
-                   `DOCKERHUB_TOKEN` org secrets are present.
+                   the release workflow.
 ```
 
 ## Running tests
@@ -271,12 +270,11 @@ Push to `main` → the release workflow:
    binaries (OOM-pinned per the `sc-plugin-echo` template).
 2. Cuts a `v<CalVer>-<sha>` tag + GitHub Release with the binaries.
 3. Builds + pushes `simplecontainer/sc-component-backup:<version>`
-   + `:latest` to Dockerhub **if** `DOCKERHUB_USERNAME` +
-   `DOCKERHUB_TOKEN` org secrets are present. Without them, the step
-   emits a `::warning` and no-ops; the plugin release still completes.
+   + `:latest` to Dockerhub, with the `DOCKERHUB_TOKEN` secret of the
+   `release` environment. Without it the job fails; the plugin release
+   is already out by then.
 
-Manual tag push (`git tag v2026.11.12-XXXX && git push origin v2026.11.12-XXXX`)
-cuts a named release without an auto-tag step.
+Only a push to `main` releases. Pushing a tag by hand does not.
 
 ## Status
 
@@ -355,19 +353,16 @@ Because the fork is private, a build needs a read credential:
 | Where | How |
 |---|---|
 | **CI** (`.github/workflows/pr.yml`) | The `GO_EMBEDB_DEPLOY_KEY` repository secret is written to `.sc/deploy-keys/go-embedb.pem`, and `docker/build-push-action`'s `secret-files:` mounts it into the `go-builder` stage. The mount is not a layer and not a build-arg, so the key reaches neither the image nor the log. |
-| **CI** (`.github/workflows/release.yml`) | Same file, same mount, materialised by `sc secrets reveal --force` from this repo's SC registry. |
+| **CI** (`.github/workflows/release.yml`) | Same secret, same file, same mount. |
 | **Locally** | `sc secrets reveal --force`, then `GOPRIVATE='github.com/simple-container-com/*' GIT_SSH_COMMAND='ssh -i .sc/deploy-keys/go-embedb.pem -o IdentitiesOnly=yes' go mod download`. `GOPRIVATE` is required: without it the public proxy tries the fetch, cannot read a private repo, and reports git's auth failure wrapped as a misleading `invalid version`. |
 | **`dev/smoke.sh`** | Same reveal; `dev/docker-compose.yml` passes the plaintext path as a compose build secret. The script checks for the file up front rather than letting the failure surface 90 s into the image build. |
 
 The key itself is **SC-encrypted in `.sc/secrets.yaml`**, which is committed; the plaintext
-half and `.sc/cfg.*.yaml` are gitignored. The registry is encrypted to the fleet's shared
-recipient set, so the org-level `SC_CONFIG` decrypts it — see the fleet convention in
-`forge/CLAUDE.md` §"Secret management".
+half and `.sc/cfg.*.yaml` are gitignored. Local builds read it from there.
 
-Pull-request workflows do **not** use that route. They hold the same deploy key as the
-`GO_EMBEDB_DEPLOY_KEY` repository secret, so a job triggered by a pull request carries a
-read credential for this one module rather than the registry key, which opens every other
-value the fleet keeps there.
+The workflows do **not** use that route. They hold the same deploy key as the
+`GO_EMBEDB_DEPLOY_KEY` repository secret, so a job carries a read credential for this one
+module rather than the registry key, which opens every other value the fleet keeps there.
 
 ## Migration (metadata → go-embedb)
 
